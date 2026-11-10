@@ -1,5 +1,7 @@
 #include "ShadertoyIntegration.h"
 
+#include "ShadertoyLog.h"
+
 #include <iostream> // For std::cerr (debugging/logging)
 #include <algorithm> // For std::all_of
 #include <cctype>    // For ::isalnum
@@ -40,8 +42,8 @@ std::string ShadertoyIntegration::FetchCode(const std::string& shaderId, const s
             return ""; // Fail if no SSL
         #endif
 
-        std::string path = "/api/v1/shaders/" + shaderId + "?key=" + apiKey;
-        std::cerr << "ShadertoyIntegration: Fetching from https://www.shadertoy.com" << path << std::endl;
+        const std::string path = ShadertoyRequestPath(shaderId, apiKey);
+        std::cerr << ShadertoyFetchLogLine(shaderId) << std::endl;
 
         auto res = cli.Get(path.c_str());
 
@@ -49,7 +51,7 @@ std::string ShadertoyIntegration::FetchCode(const std::string& shaderId, const s
             if (res->status == 200) {
                 json j = json::parse(res->body);
                 if (j.contains("Error")) { // Check for API error response first
-                     errorMsg = "Shadertoy API Error: " + j["Error"].get<std::string>();
+                     errorMsg = RedactSecret("Shadertoy API Error: " + j["Error"].get<std::string>(), apiKey);
                      std::cerr << errorMsg << std::endl;
                 } else if (j.contains("Shader") && j["Shader"].is_object() &&
                     j["Shader"].contains("renderpass") && j["Shader"]["renderpass"].is_array() &&
@@ -58,31 +60,25 @@ std::string ShadertoyIntegration::FetchCode(const std::string& shaderId, const s
                     j["Shader"]["renderpass"][0].contains("code") &&
                     j["Shader"]["renderpass"][0]["code"].is_string()) {
                     shaderCode = j["Shader"]["renderpass"][0]["code"].get<std::string>();
-                    errorMsg = "Successfully fetched code for " + shaderId; // Success message
+                    errorMsg = ShadertoySuccessMessage(shaderId);
                 } else {
-                    errorMsg = "Error: JSON structure from Shadertoy unexpected for ID: " + shaderId;
-                    if (!res->body.empty()) {
-                         errorMsg += ". Response (first 300 chars): " + res->body.substr(0, 300);
-                    }
+                    errorMsg = ShadertoyUnexpectedBody(shaderId, res->body, apiKey);
                     std::cerr << errorMsg << std::endl;
                 }
             } else {
-                errorMsg = "Error fetching Shadertoy " + shaderId + ": HTTP Status " + std::to_string(res->status);
-                if (!res->body.empty()) {
-                    errorMsg += "\nResponse: " + res->body.substr(0, 300);
-                }
+                errorMsg = ShadertoyHttpError(shaderId, res->status, res->body, apiKey);
                 std::cerr << errorMsg << std::endl;
             }
         } else {
             auto err = res.error();
-            errorMsg = "HTTP request failed for Shadertoy " + shaderId + ". Error: " + httplib::to_string(err);
+            errorMsg = ShadertoyTransportError(shaderId, httplib::to_string(err), apiKey);
             std::cerr << errorMsg << std::endl;
         }
     } catch (const json::parse_error& e) {
-        errorMsg = "JSON parsing error for Shadertoy response: " + std::string(e.what());
+        errorMsg = ShadertoyJsonError(e.what(), apiKey);
         std::cerr << errorMsg << std::endl;
     } catch (const std::exception& e) {
-        errorMsg = "Exception during Shadertoy fetch: " + std::string(e.what());
+        errorMsg = RedactSecret("Exception during Shadertoy fetch: " + std::string(e.what()), apiKey);
         std::cerr << errorMsg << std::endl;
     } catch (...) {
         errorMsg = "Unknown exception during Shadertoy fetch.";

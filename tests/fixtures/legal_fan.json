@@ -1,0 +1,7 @@
+{
+    "effects": [
+        {"type": "ShaderEffect", "id": 1},
+        {"type": "ShaderEffect", "id": 2},
+        {"type": "ShaderEffect", "id": 3, "input_ids": [1, 2]}
+    ]
+}

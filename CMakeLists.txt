@@ -102,36 +102,29 @@ if(NOT glfw_POPULATED)
       file(READ ${GLFW_SRC_CMAKELIST_PATH} GLFW_SRC_CMAKELIST_CONTENT)
       set(ORIGINAL_CONTENT "${GLFW_SRC_CMAKELIST_CONTENT}")
 
-      string(REPLACE "message(FATAL_ERROR \"RandR headers not found; install libxrandr development package\")"
-                       "#message(FATAL_ERROR \"RandR headers not found; install libxrandr development package\")"
-                       GLFW_SRC_CMAKELIST_CONTENT "${GLFW_SRC_CMAKELIST_CONTENT}")
-
-      string(REPLACE "message(FATAL_ERROR \"Xinerama headers not found; install libxinerama development package\")"
-                       "#message(FATAL_ERROR \"Xinerama headers not found; install libxinerama development package\")"
-                       GLFW_SRC_CMAKELIST_CONTENT "${GLFW_SRC_CMAKELIST_CONTENT}")
-
-      string(REPLACE "message(FATAL_ERROR \"XKB headers not found; install X11 development package\")"
-                       "#message(FATAL_ERROR \"XKB headers not found; install X11 development package\")"
-                       GLFW_SRC_CMAKELIST_CONTENT "${GLFW_SRC_CMAKELIST_CONTENT}")
-
-      string(REPLACE "message(FATAL_ERROR \"Xcursor headers not found; install libxcursor development package\")"
-                       "#message(FATAL_ERROR \"Xcursor headers not found; install libxcursor development package\")"
-                       GLFW_SRC_CMAKELIST_CONTENT "${GLFW_SRC_CMAKELIST_CONTENT}")
-
-      string(REPLACE "message(FATAL_ERROR \"XInput headers not found; install libxi development package\")"
-                       "#message(FATAL_ERROR \"XInput headers not found; install libxi development package\")"
-                       GLFW_SRC_CMAKELIST_CONTENT "${GLFW_SRC_CMAKELIST_CONTENT}")
-
-      string(REPLACE "message(FATAL_ERROR \"X Shape headers not found; install libxext development package\")"
-                       "#message(FATAL_ERROR \"X Shape headers not found; install libxext development package\")"
-                       GLFW_SRC_CMAKELIST_CONTENT "${GLFW_SRC_CMAKELIST_CONTENT}")
+      # Match an already-commented line too, and write exactly one '#'. A plain string
+      # replace also matches the text inside '#message', so every configure added another '#'.
+      foreach(glfw_header_error
+          "RandR headers not found; install libxrandr development package"
+          "Xinerama headers not found; install libxinerama development package"
+          "XKB headers not found; install X11 development package"
+          "Xcursor headers not found; install libxcursor development package"
+          "XInput headers not found; install libxi development package"
+          "X Shape headers not found; install libxext development package")
+        string(REGEX REPLACE
+          "#*message\\(FATAL_ERROR \"${glfw_header_error}\"\\)"
+          "#message(FATAL_ERROR \"${glfw_header_error}\")"
+          GLFW_SRC_CMAKELIST_CONTENT "${GLFW_SRC_CMAKELIST_CONTENT}")
+      endforeach()
 
       if(NOT "${GLFW_SRC_CMAKELIST_CONTENT}" STREQUAL "${ORIGINAL_CONTENT}")
           message(STATUS "Content was modified. Writing back to file.")
           file(WRITE ${GLFW_SRC_CMAKELIST_PATH} "${GLFW_SRC_CMAKELIST_CONTENT}")
           message(STATUS "File written.")
-      else()
+      elseif(NOT GLFW_SRC_CMAKELIST_CONTENT MATCHES "RandR headers not found")
           message(WARNING "Patching did not modify the content of glfw's CMakeLists.txt. The string to replace was likely not found.")
+      else()
+          message(STATUS "GLFW X11 header patch already applied.")
       endif()
   else()
       message(WARNING "Could not find glfw's CMakeLists.txt to patch at ${GLFW_SRC_CMAKELIST_PATH}")
@@ -374,9 +367,16 @@ add_executable(RaymarchVibe
   src/ShadertoyIntegration.cpp
   src/NodeTemplates.cpp
   src/OutputNode.cpp
+  src/OutputNodeUi.cpp
   src/themes.cpp # Added themes.cpp
   src/stb_image.cpp
   src/ImageEffect.cpp
+  src/GraphAlgo.cpp
+  src/EffectGraph.cpp
+  src/EditorSession.cpp
+  src/SceneDocument.cpp
+  src/SceneMaterialize.cpp
+  src/ShadertoyLog.cpp
 )
 
 target_include_directories(RaymarchVibe PRIVATE
@@ -438,6 +438,53 @@ if(MSVC)
 else()
   target_compile_options(RaymarchVibe PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+# Headless checks. No Catch2/GoogleTest. Sanitizers stay off the app target.
+option(RAYMARCHVIBE_TEST_SANITIZERS "Address and undefined-behavior sanitizers on RaymarchVibeTests only" OFF)
+
+add_executable(RaymarchVibeTests
+  tests/test_main.cpp
+  tests/test_graph.cpp
+  tests/test_scene.cpp
+  tests/test_writer.cpp
+  tests/test_editor.cpp
+  tests/test_shadertoy.cpp
+  tests/output_node_ui_stub.cpp
+  src/Utils.cpp
+  src/GraphAlgo.cpp
+  src/EffectGraph.cpp
+  src/SceneDocument.cpp
+  src/EditorSession.cpp
+  src/ShadertoyLog.cpp
+  src/OutputNode.cpp
+)
+
+target_include_directories(RaymarchVibeTests PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests
+)
+
+target_link_libraries(RaymarchVibeTests PRIVATE nlohmann_json::nlohmann_json)
+
+target_compile_definitions(RaymarchVibeTests PRIVATE
+  RAYMARCHVIBE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+)
+
+if(MSVC)
+  target_compile_options(RaymarchVibeTests PRIVATE /W3)
+else()
+  target_compile_options(RaymarchVibeTests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(RAYMARCHVIBE_TEST_SANITIZERS)
+  target_compile_options(RaymarchVibeTests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(RaymarchVibeTests PRIVATE -fsanitize=address,undefined)
+endif()
+
+enable_testing()
+add_test(NAME RaymarchVibeTests COMMAND RaymarchVibeTests)
+set_tests_properties(RaymarchVibeTests PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
 
 message(STATUS "RaymarchVibe configured.")
 message(STATUS "  Source directory: ${CMAKE_CURRENT_SOURCE_DIR}")

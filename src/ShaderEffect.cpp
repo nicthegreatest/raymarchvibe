@@ -1,10 +1,14 @@
 #include "ShaderEffect.h"
+#include "EffectGraph.h"
+#include "EditorSession.h"
 #include "Renderer.h"
+#include "SceneDocument.h"
 #include "imgui.h"
 #include "ImGuiFileDialog.h"
 #include <cmath> // For sin, cos in color cycling
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <sstream>
 #include <vector>
 #include <algorithm>
@@ -119,6 +123,26 @@ void ShaderEffect::SetInputEffect(int pinIndex, Effect* inputEffect) {
     }
 }
 
+Effect* ShaderEffect::GetInputEffect(int pinIndex) const {
+    if (pinIndex < 0 || static_cast<size_t>(pinIndex) >= m_inputs.size())
+        return nullptr;
+    return m_inputs[static_cast<size_t>(pinIndex)];
+}
+
+void ShaderEffect::EnsureInputPinCount(size_t count) {
+    if (m_inputs.size() < count)
+        m_inputs.resize(count, nullptr);
+}
+
+void ShaderEffect::RememberSourceStamp() {
+    std::error_code ec;
+    if (m_shaderFilePath.empty() || m_shaderFilePath == "dynamic_source" || m_shaderFilePath.rfind("shadertoy://", 0) == 0)
+        return;
+    const auto stamp = std::filesystem::last_write_time(m_shaderFilePath, ec);
+    if (!ec)
+        m_lastWriteTime = stamp;
+}
+
 bool ShaderEffect::LoadShaderFromFile(const std::string& filePath) {
     m_shaderFilePath = filePath;
     std::string loadError;
@@ -174,6 +198,7 @@ void ShaderEffect::Load() {
         m_compileErrorLog = "Shader source code for " + name + " is empty. Cannot load.";
         m_shaderLoaded = false;
     }
+    RememberSourceStamp();
 }
 
 void ShaderEffect::ApplyShaderCode(const std::string& newShaderCode) {
@@ -491,14 +516,15 @@ void ShaderEffect::RenderUI() {
                 if (ImGui::Button("Unlink")) {
                     m_inputs[i] = nullptr;
                 }
-                GLuint textureID = m_inputs[i]->GetOutputTexture();
+                const GLuint textureID = static_cast<GLuint>(PreviewLinkedTexture(m_inputs[i]));
                 if (textureID != 0) {
                     ImGui::Image((void*)(intptr_t)textureID, ImVec2(64, 64), ImVec2(0,1), ImVec2(1,0)); // Flipped UVs for OpenGL texture
                 }
             } else {
                 // Input is not connected
                 if (ImGui::Button("Load Texture")) {
-                    SetChannelPendingTextureLoad(i);
+                    SetChannelPendingTextureLoad(static_cast<int>(i));
+                    NotifyTextureDialogOpened(id, static_cast<int>(i));
                     ImGuiFileDialog::Instance()->OpenDialog("LoadTextureForIChannelDlgKey", "Choose Texture File", ".png,.jpg,.jpeg,.bmp,.tga", IGFD::FileDialogConfig{".", "", "", 1, nullptr, ImGuiFileDialogFlags_None, {}, 250.0f, {}});
                 }
             }
@@ -1204,7 +1230,9 @@ void ShaderEffect::Deserialize(const nlohmann::json& data) {
         m_deserialized_controls = data["control_values"];
     }
     if (data.contains("input_ids")) {
-        m_deserialized_input_ids = data["input_ids"].get<std::vector<int>>();
+        std::string inputError;
+        if (!ReadInputIdList(data["input_ids"], m_deserialized_input_ids, inputError))
+            throw std::runtime_error(inputError);
     }
     ReadTransitionIn(data, transitionIn);
 }
@@ -1215,6 +1243,24 @@ void ShaderEffect::ResetParameters() {
     if (!m_shaderSourceCode.empty()) {
         ApplyShaderCode(m_shaderSourceCode);
     }
+}
+
+bool ShaderEffect::TryGetSourceWriteTime(std::filesystem::file_time_type& out) const {
+    if (m_shaderFilePath.empty() || m_shaderFilePath == "dynamic_source" || m_shaderFilePath.rfind("shadertoy://", 0) == 0)
+        return false;
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(m_shaderFilePath, ec);
+    if (ec)
+        return false;
+    out = stamp;
+    return true;
+}
+
+bool ShaderEffect::SourceFileIsNewer() const {
+    std::filesystem::file_time_type stamp;
+    if (!TryGetSourceWriteTime(stamp))
+        return false;
+    return stamp > m_lastWriteTime;
 }
 
 bool ShaderEffect::CheckForUpdatesAndReload() {

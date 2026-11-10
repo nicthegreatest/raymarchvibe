@@ -23,6 +23,8 @@ public:
 
     int GetInputPinCount() const override;
     void SetInputEffect(int pinIndex, Effect* inputEffect) override;
+    Effect* GetInputEffect(int pinIndex) const override;
+    void EnsureInputPinCount(size_t count);
     const std::vector<Effect*>& GetInputs() const { return m_inputs; }
 
     bool LoadShaderFromFile(const std::string& filePath);
@@ -55,6 +57,8 @@ public:
     std::unique_ptr<Effect> Clone() const override;
 
     bool CheckForUpdatesAndReload();
+    bool SourceFileIsNewer() const;
+    bool TryGetSourceWriteTime(std::filesystem::file_time_type& out) const;
 
     const std::vector<int>& GetDeserializedInputIds() const { return m_deserialized_input_ids; }
 
@@ -67,6 +71,7 @@ public:
 
 private:
     void CompileAndLinkShader();
+    void RememberSourceStamp();
     void FetchUniformLocations();
     void ParseShaderControls();
     std::string LoadShaderSourceFile(const std::string& filePath, std::string& errorMsg);

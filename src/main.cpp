@@ -48,6 +48,11 @@
 #include "Bess/Config/Themes.h" // Added Themes header
 #include "VideoRecorder.h"
 #include "TransitionRenderer.h"
+#include "EffectGraph.h"
+#include "EditorSession.h"
+#include "SceneDocument.h"
+#include "SceneMaterialize.h"
+#include "Utils.h"
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -85,8 +90,9 @@ void RenderAudioReactivityWindow();
 void RenderShadertoyWindow();
 void RenderFpsMeter();
 void RenderCameraHelpText();
+static void RenderHotReloadPrompt();
 
-std::vector<Effect*> GetRenderOrder(const std::vector<Effect*>& activeEffects);
+std::vector<Effect*> GetRenderOrder(const std::vector<Effect*>& activeEffects, std::string& error);
 
 TextEditor::ErrorMarkers ParseGlslErrorLog(const std::string& log);
 void ClearErrorMarkers();
@@ -129,16 +135,9 @@ bool SaveEditorContentToFile(const std::string& filePath, TextEditor& editor, Sh
         return false;
     }
     std::string shaderCode = editor.GetText();
-    std::ofstream outFile(filePath);
-    if (!outFile.is_open()) {
-        consoleLog = "Error: Could not open file for saving: " + filePath;
-        return false;
-    }
-    outFile << shaderCode;
-    outFile.close(); // Close file before checking stream state
-
-    if (!outFile.good()) { // Check if write operation was successful
-        consoleLog = "Error: Failed to write shader to file: " + filePath;
+    std::string writeError;
+    if (!Utils::WriteFileAtomically(filePath, shaderCode, writeError)) {
+        consoleLog = "Error: " + writeError;
         return false;
     }
 
@@ -157,6 +156,12 @@ void LoadScene(const std::string& filePath);
 // --- Global State ---
 static std::vector<std::unique_ptr<Effect>> g_scene;
 static Effect* g_selectedEffect = nullptr;
+static EditorSession g_editorSession;
+static SceneEpoch g_sceneEpoch;
+static int g_hotReloadAskNode = -1;
+static std::filesystem::file_time_type g_hotReloadAskStamp{};
+static int g_hotReloadDeclinedNode = -1;
+static std::filesystem::file_time_type g_hotReloadDeclinedStamp{};
 static int g_selectedTimelineItem = -1;
 static Renderer g_renderer;
 static TransitionRenderer g_transitions;
@@ -646,17 +651,30 @@ void RenderMenuBar() {
             }
             bool canSave = (g_selectedEffect && dynamic_cast<ShaderEffect*>(g_selectedEffect));
             if (ImGui::MenuItem("Save Shader", nullptr, false, canSave)) {
-                if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
-                    const std::string& currentPath = se->GetSourceFilePath();
-                    if (!currentPath.empty() && currentPath.find("shadertoy://") == std::string::npos && currentPath != "dynamic_source" && currentPath.rfind("Untitled", 0) != 0) {
-                        SaveEditorContentToFile(currentPath, g_editor, se, g_consoleLog);
-                    } else { // No valid path or is an "Untitled" default, so effectively "Save As"
-                        ImGuiFileDialog::Instance()->OpenDialog("SaveShaderAsDlgKey", "Save Shader As...", ".frag,.fs,.glsl", IGFD::FileDialogConfig{".", "", "", 1, nullptr, ImGuiFileDialogFlags_None, {}, 250.0f, {}});
+                if (g_editorSession.BoundNodeId() == (g_selectedEffect ? g_selectedEffect->id : -1))
+                    g_editorSession.NoteEditorText(g_editor.GetText());
+                const EditorSession::SaveDecision decision = g_editorSession.DecideDirectSave();
+                if (decision.allow) {
+                    if (auto* se = dynamic_cast<ShaderEffect*>(FindEffectById(g_editorSession.BoundNodeId()))) {
+                        if (SaveEditorContentToFile(decision.path, g_editor, se, g_consoleLog))
+                            g_editorSession.NoteSaved(decision.path, g_editor.GetText());
+                    } else {
+                        g_consoleLog = "Save refused: the editor is not bound to a shader file.";
                     }
+                } else {
+                    std::string openError;
+                    if (g_editorSession.OpenSaveAs(g_sceneEpoch.current, openError))
+                        ImGuiFileDialog::Instance()->OpenDialog("SaveShaderAsDlgKey", "Save Shader As...", ".frag,.fs,.glsl", IGFD::FileDialogConfig{".", "", "", 1, nullptr, ImGuiFileDialogFlags_None, {}, 250.0f, {}});
+                    else
+                        g_consoleLog = openError.empty() ? decision.error : openError;
                 }
             }
             if (ImGui::MenuItem("Save Shader As...", nullptr, false, canSave)) {
-                 ImGuiFileDialog::Instance()->OpenDialog("SaveShaderAsDlgKey", "Save Shader As...", ".frag,.fs,.glsl", IGFD::FileDialogConfig{".", "", "", 1, nullptr, ImGuiFileDialogFlags_None, {}, 250.0f, {}});
+                std::string openError;
+                if (g_editorSession.OpenSaveAs(g_sceneEpoch.current, openError))
+                    ImGuiFileDialog::Instance()->OpenDialog("SaveShaderAsDlgKey", "Save Shader As...", ".frag,.fs,.glsl", IGFD::FileDialogConfig{".", "", "", 1, nullptr, ImGuiFileDialogFlags_None, {}, 250.0f, {}});
+                else
+                    g_consoleLog = openError;
             }
 
             ImGui::Separator();
@@ -809,10 +827,10 @@ void RenderMenuBar() {
             if (!newEffect->GetCompileErrorLog().empty() && newEffect->GetCompileErrorLog().find("Successfully") == std::string::npos && newEffect->GetCompileErrorLog().find("applied successfully") == std::string::npos) {
                 g_consoleLog = "Error loading shader " + justFileName + " into new effect. Log: " + newEffect->GetCompileErrorLog();
             } else {
-                g_editor.SetText(newEffect->GetShaderSource());
-                ClearErrorMarkers();
+                // Add the node beside the current document. Do not switch the editor or the selection.
+                const int addedId = newEffect->id;
                 g_scene.push_back(std::move(newEffect));
-                g_selectedEffect = g_scene.back().get(); // Select the new effect
+                g_editorSession.NoteAddedNode(addedId);
                 g_consoleLog = "Loaded shader '" + justFileName + "' into a new effect.";
             }
         } else {
@@ -825,7 +843,21 @@ void RenderMenuBar() {
     if (ImGuiFileDialog::Instance()->Display("SaveShaderAsDlgKey")) {
         if (ImGuiFileDialog::Instance()->IsOk()) {
             std::string filePathName = ImGuiFileDialog::Instance()->GetFilePathName();
-            SaveEditorContentToFile(filePathName, g_editor, dynamic_cast<ShaderEffect*>(g_selectedEffect), g_consoleLog);
+            const int ownerId = g_editorSession.RequestNodeId();
+            const bool ownerAlive = dynamic_cast<ShaderEffect*>(FindEffectById(ownerId)) != nullptr;
+            const EditorSession::Result result = g_editorSession.CompleteSaveAs(g_sceneEpoch.current, ownerAlive, filePathName);
+            if (result.action == EditorSession::Result::Action::SaveAs) {
+                if (auto* se = dynamic_cast<ShaderEffect*>(FindEffectById(result.nodeId))) {
+                    if (SaveEditorContentToFile(filePathName, g_editor, se, g_consoleLog))
+                        g_editorSession.NoteSaved(filePathName, g_editor.GetText());
+                } else {
+                    g_consoleLog = "Save As was cancelled because that shader is no longer in the scene.";
+                }
+            } else {
+                g_consoleLog = result.explanation;
+            }
+        } else {
+            g_editorSession.CancelActive("Save As was cancelled.");
         }
         ImGuiFileDialog::Instance()->Close();
     }
@@ -850,22 +882,36 @@ void RenderMenuBar() {
 
     // Handle dialog for loading texture into a shader iChannel
     if (ImGuiFileDialog::Instance()->Display("LoadTextureForIChannelDlgKey")) {
+        const int ownerId = g_editorSession.RequestNodeId();
+        auto* owner = dynamic_cast<ShaderEffect*>(FindEffectById(ownerId));
         if (ImGuiFileDialog::Instance()->IsOk()) {
             std::string filePath = ImGuiFileDialog::Instance()->GetFilePathName();
-            if (g_selectedEffect) {
-                if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
-                    int channelIndex = se->GetChannelPendingTextureLoad();
-                    if (channelIndex != -1) {
-                        auto newImageEffect = RaymarchVibe::NodeTemplates::CreateImageLoaderEffect(filePath);
+            const EditorSession::Result result = g_editorSession.CompleteTexture(g_sceneEpoch.current, owner != nullptr, filePath);
+            if (result.action == EditorSession::Result::Action::AttachTexture) {
+                auto* se = dynamic_cast<ShaderEffect*>(FindEffectById(result.nodeId));
+                if (se != nullptr && result.pin >= 0 && result.pin < se->GetInputPinCount()) {
+                    auto newImageEffect = RaymarchVibe::NodeTemplates::CreateImageLoaderEffect(filePath);
+                    if (newImageEffect && newImageEffect->GetOutputTexture() != 0) {
+                        const int imageId = newImageEffect->id;
                         ImVec2 pos = ImNodes::GetNodeScreenSpacePos(se->id);
                         CreateAndPlaceNode(std::move(newImageEffect), pos + ImVec2(0, 150));
-                        Effect* rawImageEffect = g_scene.back().get();
-                        se->SetInputEffect(channelIndex, rawImageEffect);
-                        se->ClearChannelPendingTextureLoad();
+                        if (Effect* rawImageEffect = FindEffectById(imageId)) {
+                            std::string linkError;
+                            if (!TrySetInput(g_scene, *se, result.pin, rawImageEffect, linkError))
+                                g_consoleLog = linkError;
+                        }
+                    } else {
+                        g_consoleLog = "Could not load texture: " + filePath;
                     }
                 }
+            } else {
+                g_consoleLog = result.explanation;
             }
+        } else {
+            g_editorSession.CancelActive("Texture load was cancelled.");
         }
+        if (owner != nullptr)
+            owner->ClearChannelPendingTextureLoad();
         ImGuiFileDialog::Instance()->Close();
     }
 }
@@ -1081,6 +1127,9 @@ void RenderNodeEditorWindow() {
     // Node Editor Canvas (Left Side)
     ImGui::BeginChild("NodeEditorCanvas", ImVec2(canvas_width, 0), false, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImNodes::BeginNodeEditor();
+    DeferredClone pendingDuplicate;
+    ImVec2 pendingDuplicatePos(0.0f, 0.0f);
+    bool duplicateRequested = false;
     for (const auto& effect_ptr : g_scene) {
         if (!effect_ptr) continue;
         ImNodes::BeginNode(effect_ptr->id);
@@ -1093,43 +1142,15 @@ void RenderNodeEditorWindow() {
             if (ImGui::MenuItem("Duplicate"))
             {
                 if (effect_ptr) {
-                    auto newEffect = effect_ptr->Clone();
-                    Effect* rawPtr = newEffect.get();
-                    g_scene.push_back(std::move(newEffect));
-                    rawPtr->Load(); // Important to load after adding to scene
-
-                    // Position the new node near the original
-                    ImVec2 originalPos = ImNodes::GetNodeScreenSpacePos(effect_ptr->id);
-                    g_nodes_requiring_initial_position.insert(rawPtr->id);
-                    g_new_node_initial_positions[rawPtr->id] = originalPos + ImVec2(50.0f, 50.0f);
+                    // Clone now, insert after this walk. push_back inside the range-for frees the iterator.
+                    pendingDuplicatePos = ImNodes::GetNodeScreenSpacePos(effect_ptr->id);
+                    CaptureClone(pendingDuplicate, *effect_ptr);
+                    duplicateRequested = true;
                 }
             }
             if (ImGui::MenuItem("Unlink"))
             {
-                // 1. Clear all input connections OF this node
-                for (int i = 0; i < effect_ptr->GetInputPinCount(); ++i) {
-                    effect_ptr->SetInputEffect(i, nullptr);
-                }
-
-                // 2. Clear all connections FROM other nodes TO this node
-                for (const auto& other_effect : g_scene) {
-                    if (other_effect && other_effect.get() != effect_ptr.get()) {
-                        // This requires a virtual method in Effect to get all its inputs
-                        // and check if they point to effect_ptr. For now, we assume ShaderEffect and OutputNode.
-                        if (auto* other_se = dynamic_cast<ShaderEffect*>(other_effect.get())) {
-                            const auto& inputs = other_se->GetInputs();
-                            for (size_t i = 0; i < inputs.size(); ++i) {
-                                if (inputs[i] && inputs[i]->id == effect_ptr->id) {
-                                    other_se->SetInputEffect(i, nullptr);
-                                }
-                            }
-                        } else if (auto* other_on = dynamic_cast<OutputNode*>(other_effect.get())) {
-                            if (other_on->GetInputEffect() && other_on->GetInputEffect()->id == effect_ptr->id) {
-                                other_on->SetInputEffect(0, nullptr);
-                            }
-                        }
-                    }
-                }
+                ApplyUnlink(UnlinkKind::WholeNode, g_scene, effect_ptr->id, 0);
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Delete"))
@@ -1155,6 +1176,22 @@ void RenderNodeEditorWindow() {
             ImNodes::BeginInputAttribute(effect_ptr->id * 10 + 1 + i); ImGui::Text("in %d", i); ImNodes::EndInputAttribute();
         }
         ImNodes::EndNode();
+    }
+    if (duplicateRequested) {
+        Effect* rawPtr = CommitClone(g_scene, pendingDuplicate);
+        if (rawPtr) {
+            try {
+                rawPtr->Load();
+                g_nodes_requiring_initial_position.insert(rawPtr->id);
+                g_new_node_initial_positions[rawPtr->id] = pendingDuplicatePos + ImVec2(50.0f, 50.0f);
+            } catch (const std::exception& e) {
+                g_consoleLog += "ERROR: Failed to load duplicated node '" + rawPtr->name + "': " + std::string(e.what()) + "\n";
+                const int failedId = rawPtr->id;
+                g_scene.erase(std::remove_if(g_scene.begin(), g_scene.end(), [failedId](const std::unique_ptr<Effect>& effect) {
+                    return effect && effect->id == failedId;
+                }), g_scene.end());
+            }
+        }
     }
     int link_id_counter = 1;
     for (const auto& effect_ptr : g_scene) {
@@ -1277,13 +1314,17 @@ void RenderNodeEditorWindow() {
         bool end_is_input = (end_attr % 10 != 0);
 
         if (start_effect && end_effect && start_node_id != end_node_id) {
+            std::string linkError;
+            bool linked = false;
             if (start_is_output && end_is_input) {
                 int input_pin_index = (end_attr % 10) - 1;
-                end_effect->SetInputEffect(input_pin_index, start_effect);
+                linked = TrySetInput(g_scene, *end_effect, input_pin_index, start_effect, linkError);
             } else if (!start_is_output && !end_is_input) {
                 int input_pin_index = (start_attr % 10) - 1;
-                start_effect->SetInputEffect(input_pin_index, end_effect);
+                linked = TrySetInput(g_scene, *start_effect, input_pin_index, end_effect, linkError);
             }
+            if (!linked && !linkError.empty())
+                g_consoleLog = linkError;
         }
     }
 
@@ -1303,26 +1344,7 @@ void RenderNodeEditorWindow() {
             Effect* clicked_effect = FindEffectById(hovered_node_id);
             if (clicked_effect) {
                 g_consoleLog += "Ctrl+Clicked on node ID: " + std::to_string(clicked_effect->id) + " Name: " + clicked_effect->GetEffectName() + ". Breaking links.\n";
-                // 1. Clear inputs OF the clicked node
-                if (auto* se_clicked = dynamic_cast<ShaderEffect*>(clicked_effect)) {
-                    for (int i = 0; i < se_clicked->GetInputPinCount(); ++i) {
-                        se_clicked->SetInputEffect(i, nullptr);
-                    }
-                }
-
-                // 2. Clear inputs TO the clicked node from other nodes
-                for (const auto& effect_ptr_unique : g_scene) {
-                    if (auto* se_target = dynamic_cast<ShaderEffect*>(effect_ptr_unique.get())) {
-                        if (se_target == clicked_effect) continue; // Already handled its own inputs
-
-                        const auto& inputs = se_target->GetInputs(); // Need to ensure GetInputs provides enough info or direct access
-                        for (size_t i = 0; i < inputs.size(); ++i) {
-                            if (inputs[i] && inputs[i]->id == clicked_effect->id) {
-                                se_target->SetInputEffect(i, nullptr);
-                            }
-                        }
-                    }
-                }
+                ApplyUnlink(UnlinkKind::WholeNode, g_scene, clicked_effect->id, 0);
             }
         }
     }
@@ -1398,6 +1420,7 @@ void RenderNodeEditorWindow() {
                 // If it's a ShaderEffect, update the editor text
                 if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
                     g_editor.SetText(se->GetShaderSource());
+                    g_editorSession.BindShader(se->id, se->GetSourceFilePath(), se->GetShaderSource());
                     ClearErrorMarkers(); // Clear previous errors
                     // Optionally, display compile errors if any for this shader
                     const std::string& compileLog = se->GetCompileErrorLog();
@@ -2995,6 +3018,7 @@ int main(int argc, char** argv) {
         g_selectedEffect = g_scene[0].get();
         if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
             g_editor.SetText(se->GetShaderSource());
+            g_editorSession.BindShader(se->id, se->GetSourceFilePath(), se->GetShaderSource());
             ClearErrorMarkers();
             const std::string& compileLog = se->GetCompileErrorLog();
             if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos) {
@@ -3007,6 +3031,10 @@ int main(int argc, char** argv) {
     }
 
     // No auto-linking needed for a single node setup
+
+    SetPendingTextureOpener([](int nodeId, int pin) {
+        g_editorSession.OpenLoadTexture(nodeId, pin, g_sceneEpoch.current);
+    });
 
     float deltaTime = 0.0f, lastFrameTime = 0.0f;
     // static bool first_time_docking = true; // Unused variable
@@ -3054,45 +3082,16 @@ int main(int argc, char** argv) {
         // Process deferred deletions at the start of the frame
         if (!g_nodes_to_delete.empty()) {
             for (int node_id : g_nodes_to_delete) {
-                // First, remove any connections TO this node from other nodes
-                for (const auto& effect : g_scene) {
-                    if (!effect) continue;
-
-                    // Handle ShaderEffect inputs
-                    if (auto* se = dynamic_cast<ShaderEffect*>(effect.get())) {
-                        const auto& inputs = se->GetInputs();
-                        for (size_t i = 0; i < inputs.size(); ++i) {
-                            if (inputs[i] && inputs[i]->id == node_id) {
-                                se->SetInputEffect(i, nullptr);
-                            }
-                        }
-                    }
-                    // Handle OutputNode input
-                    else if (auto* on = dynamic_cast<OutputNode*>(effect.get())) {
-                        if (on->GetInputEffect() && on->GetInputEffect()->id == node_id) {
-                            on->SetInputEffect(0, nullptr);
-                        }
-                    }
-                }
-
-                // If the deleted node was selected, deselect it.
-                // Snapshot a blend source before its FBO is destroyed.
-                Effect* dying = FindEffectById(node_id);
-                if (dying) {
+                ApplyUnlink(UnlinkKind::WholeNode, g_scene, node_id, 0);
+                // NotifyRemoved snapshots a blend source before the node's FBO is destroyed.
+                DestroyNodeAfterNotify(g_scene, node_id, [&](Effect* dying) {
                     g_transitions.NotifyRemoved(dying);
-                    if (g_lastShownEffect == dying) g_lastShownEffect = nullptr;
-                }
-                if (g_selectedEffect && g_selectedEffect->id == node_id) {
-                    g_selectedEffect = nullptr;
-                }
-
-                // Now, find and remove the node from the scene
-                auto it = std::remove_if(g_scene.begin(), g_scene.end(), [node_id](const std::unique_ptr<Effect>& effect) {
-                    return effect && effect->id == node_id;
+                    if (g_lastShownEffect == dying)
+                        g_lastShownEffect = nullptr;
+                    if (g_selectedEffect && g_selectedEffect->id == node_id)
+                        g_selectedEffect = nullptr;
+                    g_editorSession.NoteNodeRemoved(node_id);
                 });
-                if (it != g_scene.end()) {
-                    g_scene.erase(it, g_scene.end());
-                }
             }
             g_nodes_to_delete.clear();
         }
@@ -3173,18 +3172,34 @@ int main(int argc, char** argv) {
         if (hot_reload_timer > 1.0f) {
             for (const auto& effect_ptr : g_scene) {
                 if (auto* se = dynamic_cast<ShaderEffect*>(effect_ptr.get())) {
+                    if (g_editorSession.BoundNodeId() == se->id)
+                        g_editorSession.NoteEditorText(g_editor.GetText());
+                    std::filesystem::file_time_type stamp{};
+                    const bool haveStamp = se->TryGetSourceWriteTime(stamp);
+                    if (haveStamp && g_hotReloadDeclinedNode == se->id && stamp == g_hotReloadDeclinedStamp)
+                        continue;
+                    const EditorSession::HotReload hotReload = g_editorSession.DecideHotReload(se->id, se->SourceFileIsNewer());
+                    if (hotReload == EditorSession::HotReload::Ask) {
+                        g_hotReloadAskNode = se->id;
+                        g_hotReloadAskStamp = stamp;
+                        continue;
+                    }
+                    if (hotReload != EditorSession::HotReload::Apply)
+                        continue;
                     if (se->CheckForUpdatesAndReload()) {
                         const std::string& compileLog = se->GetCompileErrorLog();
                         if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos) {
                             g_consoleLog += "Hot-reload ERROR for " + se->GetEffectName() + ":\n" + compileLog + "\n";
                             if (se == g_selectedEffect) {
                                 g_editor.SetText(se->GetShaderSource());
+                                g_editorSession.ReplaceFromDisk(se->GetShaderSource());
                                 g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
                             }
                         } else {
                             g_consoleLog += "Hot-reloaded shader: " + se->GetEffectName() + "\n";
                             if (se == g_selectedEffect) {
                                 g_editor.SetText(se->GetShaderSource());
+                                g_editorSession.ReplaceFromDisk(se->GetShaderSource());
                                 ClearErrorMarkers();
                             }
                         }
@@ -3259,7 +3274,15 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        std::vector<Effect*> renderQueue = GetRenderOrder(activeEffects);
+        g_sceneEpoch.BeginFrame();
+        std::string orderError;
+        std::vector<Effect*> renderQueue = GetRenderOrder(activeEffects, orderError);
+        const bool cyclicSchedule = !orderError.empty();
+        if (cyclicSchedule) {
+            if (g_consoleLog.find(orderError) == std::string::npos)
+                g_consoleLog = orderError;
+            renderQueue.clear();
+        }
         float audioAmp = g_enableAudioLink ? g_audioSystem.GetCurrentAmplitude() : 0.0f;
         const auto& audioBands = g_audioSystem.GetAudioBands();
         const auto& audioBandsAtt = g_audioSystem.GetAudioBandsAtt();
@@ -3323,6 +3346,7 @@ int main(int argc, char** argv) {
             if (g_showFpsMeter) RenderFpsMeter();
             RenderCameraHelpText();
         }
+        RenderHotReloadPrompt();
 
         int display_w, display_h;
         glfwGetFramebufferSize(window, &display_w, &display_h);
@@ -3336,9 +3360,12 @@ int main(int argc, char** argv) {
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
         bool outputNodeDrives = false;
-        Effect* finalOutputEffect = PresentedEffect(&outputNodeDrives);
-        if (!finalOutputEffect && !renderQueue.empty()) {
-            finalOutputEffect = renderQueue.back();
+        Effect* finalOutputEffect = nullptr;
+        // A scene swap or a rejected cycle must not present textures from nodes this frame no longer owns.
+        if (!cyclicSchedule && g_sceneEpoch.QueueUsable()) {
+            finalOutputEffect = PresentedEffect(&outputNodeDrives);
+            if (!finalOutputEffect && !renderQueue.empty())
+                finalOutputEffect = renderQueue.back();
         }
 
         if (finalOutputEffect) {
@@ -3576,51 +3603,42 @@ TextEditor::ErrorMarkers ParseGlslErrorLog(const std::string& log) {
 void ClearErrorMarkers() {
     g_editor.SetErrorMarkers(TextEditor::ErrorMarkers());
 }
-std::vector<Effect*> GetRenderOrder(const std::vector<Effect*>& activeEffects) {
-    if (activeEffects.empty()) return {};
-    std::vector<Effect*> sortedOrder;
-    std::map<int, Effect*> nodeMap;
-    std::map<int, std::vector<int>> adjList;
-    std::map<int, int> inDegree;
-    for (Effect* effect : activeEffects) {
-        if (!effect) continue;
-        nodeMap[effect->id] = effect;
-        inDegree[effect->id] = 0;
-        adjList[effect->id] = {};
-    }
-    for (Effect* effect : activeEffects) {
-        if (!effect) continue;
-        if (auto* se = dynamic_cast<ShaderEffect*>(effect)) {
-            const auto& inputs = se->GetInputs();
-            for (Effect* inputEffect : inputs) {
-                if (inputEffect && nodeMap.count(inputEffect->id)) {
-                    adjList[inputEffect->id].push_back(se->id);
-                    inDegree[se->id]++;
-                }
+std::vector<Effect*> GetRenderOrder(const std::vector<Effect*>& activeEffects, std::string& error) {
+    return OrderScene(activeEffects, error);
+}
+
+static void RenderHotReloadPrompt() {
+    if (g_hotReloadAskNode >= 0)
+        ImGui::OpenPopup("Reload Shader?");
+    if (!ImGui::BeginPopupModal("Reload Shader?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::TextWrapped("The shader file changed on disk, and the editor has unsaved changes. Reload and discard those edits?");
+    ImGui::Separator();
+    if (ImGui::Button("Reload", ImVec2(120, 0))) {
+        if (auto* se = dynamic_cast<ShaderEffect*>(FindEffectById(g_hotReloadAskNode))) {
+            se->CheckForUpdatesAndReload();
+            if (g_selectedEffect == se) {
+                g_editor.SetText(se->GetShaderSource());
+                g_editorSession.ReplaceFromDisk(se->GetShaderSource());
+                const std::string& compileLog = se->GetCompileErrorLog();
+                if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos)
+                    g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
+                else
+                    ClearErrorMarkers();
             }
         }
+        g_hotReloadAskNode = -1;
+        ImGui::CloseCurrentPopup();
     }
-    std::queue<Effect*> q;
-    for (Effect* effect : activeEffects) {
-        if (!effect) continue;
-        if (inDegree[effect->id] == 0) q.push(effect);
+    ImGui::SameLine();
+    if (ImGui::Button("Keep edits", ImVec2(120, 0))) {
+        g_hotReloadDeclinedNode = g_hotReloadAskNode;
+        g_hotReloadDeclinedStamp = g_hotReloadAskStamp;
+        g_hotReloadAskNode = -1;
+        ImGui::CloseCurrentPopup();
     }
-    while (!q.empty()) {
-        Effect* u = q.front(); q.pop();
-        sortedOrder.push_back(u);
-        for (int v_id : adjList[u->id]) {
-            if (nodeMap.count(v_id)) {
-                inDegree[v_id]--;
-                if (inDegree[v_id] == 0) q.push(nodeMap[v_id]);
-            }
-        }
-    }
-    if (sortedOrder.size() != activeEffects.size()) {
-        std::cerr << "Error: Cycle detected in node graph!" << std::endl;
-        g_consoleLog = "ERROR: Cycle detected in node graph! Rendering may be incorrect.";
-        }
-        return sortedOrder;
-    }
+    ImGui::EndPopup();
+}
     
     void drop_callback(GLFWwindow* window, int count, const char** paths) {
         // Rate limiting: prevent rapid drag operations
@@ -3682,7 +3700,7 @@ std::vector<Effect*> GetRenderOrder(const std::vector<Effect*>& activeEffects) {
     }
     void SaveScene(const std::string& filePath) {
         nlohmann::json sceneJson;
-    
+
         // Serialize TimelineState
     sceneJson["timelineState"] = g_timelineState; // Uses to_json for TimelineState
     WriteTransitionObject(sceneJson["transition"], g_transitions.Global(), false);
@@ -3694,100 +3712,75 @@ std::vector<Effect*> GetRenderOrder(const std::vector<Effect*>& activeEffects) {
             sceneJson["effects"].push_back(effect_ptr->Serialize());
         }
     }
-    std::ofstream o(filePath);
-    if (!o.is_open()) {
-        g_consoleLog = "Error: Could not open file for saving scene: " + filePath;
+    const std::string serialized = sceneJson.dump(4) + "\n";
+    std::string writeError;
+    if (!Utils::WriteFileAtomically(filePath, serialized, writeError)) {
+        g_consoleLog = "Error: " + writeError;
         return;
     }
-    o << std::setw(4) << sceneJson << std::endl;
-    if (!o.good()) {
-        g_consoleLog = "Error: Failed to write scene to file: " + filePath;
-    } else {
-        g_consoleLog = "Scene saved to: " + filePath; // Success message
-    }
+    g_consoleLog = "Scene saved to: " + filePath;
 }
 void LoadScene(const std::string& filePath) {
-    std::ifstream i(filePath);
-    if (!i.is_open()) {
+    std::ifstream input(filePath);
+    if (!input.is_open()) {
         g_consoleLog = "Error: Could not open scene file: " + filePath;
         return;
     }
-    nlohmann::json sceneJson;
-    try {
-        i >> sceneJson;
-    } catch(const nlohmann::json::parse_error& e) {
-        g_consoleLog = "Error parsing scene file: " + std::string(e.what());
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+
+    const ParseResult parsed = ParseSceneText(buffer.str(), [](const std::string& path) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(path, ec);
+    });
+    if (!parsed.ok) {
+        g_consoleLog = parsed.error.empty() ? "The scene was not replaced." : parsed.error;
         return;
     }
 
+    std::vector<std::unique_ptr<Effect>> candidate;
+    std::string buildError;
+    if (!BuildSceneEffects(parsed.document, static_cast<int>(SCR_WIDTH), static_cast<int>(SCR_HEIGHT), candidate, buildError)) {
+        g_consoleLog = buildError.empty() ? "The scene was not replaced." : buildError;
+        return;
+    }
+
+    // Cancel the blend before the old nodes are destroyed. Do not touch g_scene until the candidate is complete.
     g_transitions.Cancel();
     g_lastShownEffect = nullptr;
-    g_scene.clear();
+    g_editorSession.CancelRequests("Scene was replaced.");
+    g_nodes_to_delete.clear();
+    g_sceneEpoch.NoteCommitted();
     g_selectedEffect = nullptr;
-    g_editor.SetText("");
-    ClearErrorMarkers();
-    g_transitions.Global() = TransitionSettings{};
-    if (sceneJson.contains("transition"))
-        ReadTransitionObject(sceneJson["transition"], g_transitions.Global(), false);
+    g_scene.swap(candidate);
 
-    if (sceneJson.contains("timelineState")) {
-        g_timelineState = sceneJson["timelineState"].get<TimelineState>();
-    }
+    if (parsed.document.hasTimeline)
+        g_timelineState = parsed.document.timeline;
+    g_transitions.Global() = parsed.document.hasTransition ? parsed.document.transition : TransitionSettings{};
 
-    std::map<int, Effect*> oldIdToNewEffectMap;
-
-    // First pass: create all effects
-    if (sceneJson.contains("effects") && sceneJson["effects"].is_array()) {
-        for (const auto& effectJson : sceneJson["effects"]) {
-            std::string type = effectJson.value("type", "Unknown");
-            std::unique_ptr<Effect> newEffect = nullptr;
-
-            if (type == "ShaderEffect") {
-                newEffect = std::make_unique<ShaderEffect>("", SCR_WIDTH, SCR_HEIGHT);
-            } else if (type == "OutputNode") {
-                newEffect = std::make_unique<OutputNode>();
+    if (!SceneHasShader(parsed.document)) {
+        g_editor.SetText("");
+        ClearErrorMarkers();
+        g_editorSession.ClearForEmptyScene();
+    } else {
+        for (const auto& effect : g_scene) {
+            if (auto* se = dynamic_cast<ShaderEffect*>(effect.get())) {
+                g_selectedEffect = se;
+                g_editor.SetText(se->GetShaderSource());
+                g_editorSession.BindShader(se->id, se->GetSourceFilePath(), se->GetShaderSource());
+                ClearErrorMarkers();
+                const std::string& compileLog = se->GetCompileErrorLog();
+                if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos)
+                    g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
+                break;
             }
-
-            if (newEffect) {
-                int oldId = effectJson.value("id", -1);
-                newEffect->Deserialize(effectJson);
-                newEffect->Load();
-                oldIdToNewEffectMap[oldId] = newEffect.get();
-                g_scene.push_back(std::move(newEffect));
-            }
-        }
-    }
-
-    // Second pass: link effects
-    for (auto& effect_ptr : g_scene) {
-        if (auto* se = dynamic_cast<ShaderEffect*>(effect_ptr.get())) {
-            const auto& input_ids = se->GetDeserializedInputIds();
-            for (size_t i = 0; i < input_ids.size(); ++i) {
-                int old_id = input_ids[i];
-                if (oldIdToNewEffectMap.count(old_id)) {
-                    se->SetInputEffect(i, oldIdToNewEffectMap[old_id]);
-                }
-            }
-        } else if (auto* on = dynamic_cast<OutputNode*>(effect_ptr.get())) {
-            int old_id = on->GetDeserializedInputId();
-            if (oldIdToNewEffectMap.count(old_id)) {
-                on->SetInputEffect(0, oldIdToNewEffectMap[old_id]);
-            }
-        }
-    }
-
-    if (!g_scene.empty()) {
-        g_selectedEffect = g_scene[0].get();
-        if(auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
-            g_editor.SetText(se->GetShaderSource());
         }
     }
 
     int max_id = 0;
     for (const auto& effect_ptr : g_scene) {
-        if (effect_ptr && effect_ptr->id > max_id) {
+        if (effect_ptr && effect_ptr->id > max_id)
             max_id = effect_ptr->id;
-        }
     }
     Effect::UpdateNextId(max_id + 1);
     g_consoleLog = "Scene loaded from: " + filePath;

@@ -74,11 +74,14 @@ inline void to_json(nlohmann::json& j, const TimelineState& ts) {
 }
 
 inline void from_json(const nlohmann::json& j, TimelineState& ts) {
-    j.at("isEnabled").get_to(ts.isEnabled);
-    j.at("currentTime_seconds").get_to(ts.currentTime_seconds);
-    j.at("totalDuration_seconds").get_to(ts.totalDuration_seconds);
-    j.at("zoomLevel").get_to(ts.zoomLevel);
-    j.at("horizontalScroll_seconds").get_to(ts.horizontalScroll_seconds);
+    // Missing keys are the legacy scene shape and keep the defaults.
+    // A present key of the wrong JSON type still throws, so the load can reject the file.
+    const TimelineState defaults;
+    ts.isEnabled = j.value("isEnabled", defaults.isEnabled);
+    ts.currentTime_seconds = j.value("currentTime_seconds", defaults.currentTime_seconds);
+    ts.totalDuration_seconds = j.value("totalDuration_seconds", defaults.totalDuration_seconds);
+    ts.zoomLevel = j.value("zoomLevel", defaults.zoomLevel);
+    ts.horizontalScroll_seconds = j.value("horizontalScroll_seconds", defaults.horizontalScroll_seconds);
     // `effects` vector is not deserialized here for the same reasons.
 }
 

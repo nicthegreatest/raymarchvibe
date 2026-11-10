@@ -17,7 +17,8 @@ public:
 
     int GetInputPinCount() const override;
     void SetInputEffect(int pinIndex, Effect* inputEffect) override;
-    Effect* GetInputEffect() const;
+    Effect* GetInputEffect(int pinIndex) const override;
+    Effect* GetInputEffect() const { return GetInputEffect(0); }
 
     nlohmann::json Serialize() const override;
     void Deserialize(const nlohmann::json& data) override;

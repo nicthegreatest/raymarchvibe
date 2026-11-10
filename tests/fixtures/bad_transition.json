@@ -1,0 +1,7 @@
+{
+    "transition": {
+        "type": "cut",
+        "duration": "slow"
+    },
+    "effects": []
+}

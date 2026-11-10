@@ -1,7 +1,9 @@
 #ifndef UTILS_H
 #define UTILS_H
 
-#include <string> // For std::string
+#include <filesystem>
+#include <string>
+#include <string_view>
 
 namespace Utils {
 
@@ -10,10 +12,24 @@ namespace Utils {
     // Returns the trimmed string.
     std::string Trim(const std::string& str);
 
-    // Add declarations for other general utility functions here in the future.
-    // For example:
-    // bool IsNumber(const std::string& s);
-    // std::vector<std::string> SplitString(const std::string& s, char delimiter);
+    // Which stage of an atomic replace should fail. None is the production path.
+    // Tests inject a stage. The destination's previous bytes stay in place on every failure.
+    enum class AtomicWriteFault {
+        None,
+        Create,
+        Write,
+        Flush,
+        Close,
+        Replace
+    };
+
+    // Writes `contents` to a unique sibling temporary file, then renames it onto `destination`.
+    // The destination is not opened until the temporary file has been written, flushed, and closed.
+    // Only the temporary file created by this call is removed after a failure.
+    bool WriteFileAtomically(const std::filesystem::path& destination,
+                             std::string_view contents,
+                             std::string& error,
+                             AtomicWriteFault fault = AtomicWriteFault::None);
 
 } // namespace Utils
 

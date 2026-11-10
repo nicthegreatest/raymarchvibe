@@ -43,7 +43,7 @@ See `README.md` for packages and steps (CMake, `FetchContent` deps, FFmpeg built
 - Non-critical errors go to `g_consoleLog` (shown in the Console window); use `checkGLError(label)` after significant OpenGL calls.
 - Comment the *why*, not the *what*.
 - Commits follow Conventional Commits (`feat: …`, `fix: …`, `docs: …`).
-- There is no test framework yet. If tests are requested, ask which framework (e.g. Catch2, GoogleTest); if no preference, propose a small header-only one.
+- Headless tests live in `tests/` and build as `RaymarchVibeTests` (no Catch2 or GoogleTest). Run that binary, or `ctest` from a build directory. Address and undefined-behavior sanitizers are `-DRAYMARCHVIBE_TEST_SANITIZERS=ON` on a test build, not the normal app build.
 
 ## Behaviour notes that matter
 

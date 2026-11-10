@@ -1,0 +1,56 @@
+{
+    "effects": [
+        {
+            "control_values": {
+                "u_accentColor": [
+                    0.0,
+                    1.0,
+                    1.0
+                ],
+                "u_audioReact": 4.0,
+                "u_bloom": 0.4000000059604645,
+                "u_detail": 1.0,
+                "u_iterations": 60,
+                "u_objectColor": [
+                    1.0,
+                    0.0,
+                    0.5
+                ],
+                "u_primaryColor": [
+                    0.0,
+                    0.0,
+                    0.10000000149011612
+                ],
+                "u_timeSpeed": 0.5
+            },
+            "endTime": 60.0,
+            "id": 1,
+            "input_ids": [
+                null
+            ],
+            "isShadertoyMode": false,
+            "name": "Raymarch Plasma v2",
+            "sourceFilePath": "shaders/raymarch_v2.frag",
+            "startTime": 0.0,
+            "transitionIn": {
+                "duration": 0.5,
+                "easing": "smoothstep",
+                "overrideGlobal": false,
+                "type": "cut"
+            },
+            "type": "ShaderEffect"
+        }
+    ],
+    "timelineState": {
+        "currentTime_seconds": 0.0,
+        "horizontalScroll_seconds": 0.0,
+        "isEnabled": false,
+        "totalDuration_seconds": 60.0,
+        "zoomLevel": 1.0
+    },
+    "transition": {
+        "duration": 0.5,
+        "easing": "smoothstep",
+        "type": "cut"
+    }
+}

@@ -1,5 +1,9 @@
 #include "OutputNode.h"
-#include "imgui.h" // For RenderUI
+
+#include "GraphAlgo.h"
+#include "SceneDocument.h"
+
+#include <stdexcept>
 
 OutputNode::OutputNode() : Effect() {
     name = "Scene Output";
@@ -19,16 +23,20 @@ void OutputNode::Render() {
     // The main loop will find this node and render its input.
 }
 
-void OutputNode::RenderUI() {
-    ImGui::Text("Connect a node to this input");
-    ImGui::Text("to see it on the main screen.");
-}
-
 GLuint OutputNode::GetOutputTexture() const {
-    if (m_inputEffect) {
-        return m_inputEffect->GetOutputTexture();
-    }
-    return 0; // Return 0 if no input is connected
+    // Walk the output chain with a visited set. A cycle returns 0 instead of recursing.
+    bool cycle = false;
+    return static_cast<GLuint>(ForwardOutputTexture<const Effect>(
+        this,
+        [](const Effect* node) { return dynamic_cast<const OutputNode*>(node) != nullptr; },
+        [](const Effect* node) -> const Effect* {
+            if (const auto* output = dynamic_cast<const OutputNode*>(node))
+                return output->GetInputEffect();
+            return nullptr;
+        },
+        [](const Effect* node) { return static_cast<unsigned int>(node->GetOutputTexture()); },
+        4096,
+        cycle));
 }
 
 int OutputNode::GetInputPinCount() const {
@@ -41,8 +49,10 @@ void OutputNode::SetInputEffect(int pinIndex, Effect* inputEffect) {
     }
 }
 
-Effect* OutputNode::GetInputEffect() const {
-    return m_inputEffect;
+Effect* OutputNode::GetInputEffect(int pinIndex) const {
+    if (pinIndex == 0)
+        return m_inputEffect;
+    return nullptr;
 }
 
 nlohmann::json OutputNode::Serialize() const {
@@ -60,7 +70,9 @@ nlohmann::json OutputNode::Serialize() const {
 void OutputNode::Deserialize(const nlohmann::json& data) {
     name = data.value("name", "Scene Output");
     if (data.contains("input_id")) {
-        m_deserialized_input_id = data["input_id"];
+        std::string inputError;
+        if (!ReadOptionalId(data["input_id"], m_deserialized_input_id, inputError))
+            throw std::runtime_error(inputError);
     }
     ReadTransitionIn(data, transitionIn);
 }
@@ -70,5 +82,11 @@ void OutputNode::ResetParameters() {
 }
 
 std::unique_ptr<Effect> OutputNode::Clone() const {
-    return std::make_unique<OutputNode>(*this);
+    // Default construction assigns a new id. The copy constructor would keep this node's id.
+    auto copy = std::make_unique<OutputNode>();
+    copy->name = name + " (Copy)";
+    copy->startTime = startTime;
+    copy->endTime = endTime;
+    copy->transitionIn = transitionIn;
+    return copy;
 }

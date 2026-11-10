@@ -1,0 +1,5 @@
+{
+    "effects": [
+        {"type": "ShaderEffect", "name": "no-id"}
+    ]
+}
