@@ -14,6 +14,7 @@
 #include <memory>
 
 #include "IAudioListener.h"
+#include "RecordingSession.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -72,11 +73,17 @@ public:
     ~VideoRecorder();
 
     // pull_audio: the main thread pushes one block per saved frame and the device
-    // callback must not also push. The audio PTS origin is sample 0, with the pictures.
-    bool start_recording(const std::string& filename, int width, int height, int fps, const std::string& format, bool record_audio, int input_audio_sample_rate, int input_audio_channels, bool offline_mode = false, VideoQuality video_quality = VideoQuality::High, AudioBitrate audio_bitrate = AudioBitrate::Kbps192, bool pull_audio = false);
+    // callback must not also push. Set for a realtime file pull and for offline file
+    // audio, so the microphone callback cannot become a second producer. The audio PTS
+    // origin for a pull is sample 0, with the pictures. Offline mode stamps from the
+    // frame counter instead.
+    bool start_recording(const std::string& filename, int width, int height, int fps, const std::string& format, bool record_audio, int input_audio_sample_rate, int input_audio_channels, bool offline_mode = false, VideoQuality video_quality = VideoQuality::High, AudioBitrate audio_bitrate = AudioBitrate::Kbps192, bool pull_audio = false, RecordingSession::SourceKind audio_source = RecordingSession::SourceKind::Microphone);
     void stop_recording();
     void add_video_frame_from_pbo(float deltaTime);
-    void add_audio_frame(const float* samples, int num_samples);
+    // frameCount is PCM frames. sampleCount is the number of readable floats at samples
+    // and must equal frameCount * channels. A mismatch with the take's rate or channels
+    // returns without reading or writing the ring.
+    void add_audio_frame(const float* samples, int frameCount, int channels, int sampleRate, size_t sampleCount);
     bool is_recording() const;
     // Human-readable reason for the most recent failed start (empty if none / last start succeeded).
     const std::string& get_last_error() const;

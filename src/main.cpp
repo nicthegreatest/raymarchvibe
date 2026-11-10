@@ -47,6 +47,7 @@
 #include "OutputNode.h" // For the Scene Output node
 #include "Bess/Config/Themes.h" // Added Themes header
 #include "VideoRecorder.h"
+#include "RecordingSession.h"
 #include "TransitionRenderer.h"
 #include "EffectGraph.h"
 #include "EditorSession.h"
@@ -199,6 +200,7 @@ static char g_recordingFilename[128] = "output.mp4";
 static int g_recordingFormat = 0;
 static const char* g_recordingFormats[] = { "mp4", "mov" };
 static bool g_recordAudio = true;
+static RecordingSession g_recordingSession;
 static std::string g_recordingError;
 static bool g_recordingOverwritePending = false;
 static int64_t g_offlineAudioRemainder = 0;
@@ -520,6 +522,11 @@ static void applyRecordingExtension() {
     g_recordingFilename[sizeof(g_recordingFilename) - 1] = '\0';
 }
 
+static void reportRecordingRefusal(const char* reason) {
+    g_recordingError = (reason != nullptr && reason[0] != '\0') ? reason : "Could not start recording.";
+    g_consoleLog += "Recording: " + g_recordingError + "\n";
+}
+
 static void noteRecordingFailure() {
     g_recordingError = g_videoRecorder.get_last_error();
     if (g_recordingError.empty())
@@ -527,42 +534,184 @@ static void noteRecordingFailure() {
     g_consoleLog += "Recording: " + g_recordingError + "\n";
 }
 
-// One 1/60 of the open audio file, padded with silence if the file has ended.
-// The block is what this saved frame hears and what the shader reacts to.
-static void pullRealtimeFileAudio() {
-    if (!g_audioSystem.IsRecordPullActive())
-        return;
-    const int sampleRate = static_cast<int>(g_audioSystem.GetCurrentInputSampleRate());
-    const int channels = static_cast<int>(g_audioSystem.GetCurrentInputChannels());
-    if (sampleRate <= 0 || channels <= 0)
-        return;
-    g_offlineAudioRemainder += sampleRate;
-    const int framesNeeded = static_cast<int>(g_offlineAudioRemainder / 60);
-    g_offlineAudioRemainder %= 60;
-    if (framesNeeded <= 0)
-        return;
-    const size_t samples = static_cast<size_t>(framesNeeded) * static_cast<size_t>(channels);
-    if (g_recordPullScratch.size() < samples)
-        g_recordPullScratch.resize(samples);
-    const ma_uint64 framesRead = g_audioSystem.ReadRecordPull(g_recordPullScratch.data(), static_cast<ma_uint32>(framesNeeded));
-    if (framesRead > 0)
-        g_videoRecorder.add_audio_frame(g_recordPullScratch.data(), static_cast<int>(framesRead));
+static void stopRecordingTake() {
+    g_videoRecorder.stop_recording();
+    g_audioSystem.EndRecordPull();
+    g_recordingSession.Stop();
 }
 
-// Starts a take from the menu settings. Offline seek/pause runs only after the encoder is up.
-static bool beginRecording() {
-    if (g_videoRecorder.is_recording())
+static void failRecordingTake(const char* reason) {
+    reportRecordingRefusal(reason != nullptr ? reason : "Recording stopped.");
+    stopRecordingTake();
+}
+
+static bool refuseRecordingChange(RecordingSession::ChangeKind kind) {
+    const RecordingSession::Decision decision = g_recordingSession.EvaluateChange(kind);
+    if (decision.allowed)
         return false;
-    if (g_recordAudio &&
-        g_audioSystem.GetCurrentAudioSource() == AudioSystem::AudioSource::Microphone &&
-        !g_audioSystem.IsCaptureDeviceInitialized()) {
-        g_audioSystem.InitializeAndStartSelectedCaptureDevice();
+    reportRecordingRefusal(decision.reason);
+    return true;
+}
+
+static void noteNextTakeSettings() {
+    RecordingSession::NextTake next;
+    next.filename = g_recordingFilename;
+    next.quality = g_videoQuality;
+    next.bitrate = g_audioBitrate;
+    g_recordingSession.SetNextTake(next);
+}
+
+static RecordingSession::Request currentRecordingRequest() {
+    RecordingSession::Request request;
+    const auto source = g_audioSystem.GetCurrentAudioSource();
+    request.source = (source == AudioSystem::AudioSource::Microphone)
+        ? RecordingSession::SourceKind::Microphone
+        : RecordingSession::SourceKind::AudioFile;
+    request.recordAudio = g_recordAudio;
+    request.offline = g_offlineRendering;
+    request.fileLoaded = g_audioSystem.IsAudioFileLoaded();
+    request.captureReady = g_audioSystem.IsCaptureDeviceInitialized();
+    request.fileGeneration = g_audioSystem.FileGeneration();
+    request.deviceGeneration = g_audioSystem.DeviceGeneration();
+    int rate = 0;
+    int channels = 0;
+    g_audioSystem.ReadConcreteInputFormat(rate, channels);
+    request.sampleRate = rate;
+    request.channels = channels;
+    return request;
+}
+
+struct RecordingStartContext {
+    int width = 0;
+    int height = 0;
+    const char* failureReason = nullptr;
+};
+
+static bool recordingPrepareMicrophone(void* context, RecordingSession::Request* request) {
+    auto* start = static_cast<RecordingStartContext*>(context);
+    if (!g_audioSystem.InitializeAndStartSelectedCaptureDevice() && !g_audioSystem.IsCaptureDeviceInitialized()) {
+        start->failureReason = RecordingSession::kDeviceFailed;
+        return false;
+    }
+    int rate = 0;
+    int channels = 0;
+    g_audioSystem.ReadConcreteInputFormat(rate, channels);
+    request->sampleRate = rate;
+    request->channels = channels;
+    request->captureReady = g_audioSystem.IsCaptureDeviceInitialized();
+    request->deviceGeneration = g_audioSystem.DeviceGeneration();
+    if (!request->captureReady) {
+        start->failureReason = RecordingSession::kDeviceFailed;
+        return false;
+    }
+    return true;
+}
+
+static bool recordingOpenFilePull(void* context, RecordingSession::Request*) {
+    auto* start = static_cast<RecordingStartContext*>(context);
+    if (!g_audioSystem.BeginRecordPull()) {
+        start->failureReason = RecordingSession::kFileOpenFailed;
+        return false;
+    }
+    return true;
+}
+
+static bool recordingOpenEncoder(void* context, const RecordingSession::Request* request) {
+    auto* start = static_cast<RecordingStartContext*>(context);
+    // Any file take is pulled on the main thread. The callback must not be a second producer.
+    const bool pullAudio = request->recordAudio && request->source == RecordingSession::SourceKind::AudioFile;
+    const bool started = g_videoRecorder.start_recording(
+        g_recordingFilename, start->width, start->height, 60, g_recordingFormats[g_recordingFormat],
+        request->recordAudio,
+        request->sampleRate,
+        request->channels,
+        request->offline,
+        static_cast<VideoRecorder::VideoQuality>(g_videoQuality),
+        static_cast<VideoRecorder::AudioBitrate>(g_audioBitrate),
+        pullAudio,
+        request->source);
+    if (!started) {
+        start->failureReason = nullptr;
+        return false;
+    }
+    return true;
+}
+
+static void recordingPauseAndSeek(void*) {
+    g_offlineTime = g_timelineState.currentTime_seconds;
+    g_audioSystem.Pause();
+    const float duration = g_audioSystem.GetPlaybackDuration();
+    if (duration > 0.0f)
+        g_audioSystem.SetPlaybackProgress(g_offlineTime / duration);
+}
+
+static void recordingAbandonFilePull(void*) {
+    g_audioSystem.EndRecordPull();
+}
+
+static bool submitFrozenAudio(const float* samples, int frames, const RecordingSession::Frozen& frozen) {
+    if (samples == nullptr || frames <= 0 || frozen.channels <= 0)
+        return false;
+    const size_t extent = static_cast<size_t>(frames) * static_cast<size_t>(frozen.channels);
+    if (!RecordingSession::BlockAccepted(frozen.sampleRate, frozen.channels, frozen.recordAudio,
+                                         frames, frozen.channels, frozen.sampleRate, extent, extent))
+        return false;
+    g_videoRecorder.add_audio_frame(samples, frames, frozen.channels, frozen.sampleRate, extent);
+    return true;
+}
+
+// One step of the frozen file, sized from the take rather than the live source selector.
+// A short read is padded by the audio system. Returns false when the decoder shape drifted.
+static bool pullFrozenFileBlock(const RecordingSession::Frozen& frozen, bool recordPull) {
+    const RecordingSession::PullSpan span = RecordingSession::FramesForTake(
+        frozen.sampleRate, frozen.channels, g_offlineAudioRemainder);
+    if (!span.ok)
+        return false;
+    if (span.frames <= 0)
+        return true;
+    if (g_recordPullScratch.size() < span.sampleCount)
+        g_recordPullScratch.resize(span.sampleCount);
+    const ma_uint64 framesRead = recordPull
+        ? g_audioSystem.ReadRecordPull(g_recordPullScratch.data(), static_cast<ma_uint32>(span.frames),
+                                       static_cast<ma_uint32>(frozen.sampleRate), static_cast<ma_uint32>(frozen.channels))
+        : g_audioSystem.ReadOfflineAudio(g_recordPullScratch.data(), static_cast<ma_uint32>(span.frames),
+                                         static_cast<ma_uint32>(frozen.sampleRate), static_cast<ma_uint32>(frozen.channels));
+    if (framesRead != static_cast<ma_uint64>(span.frames))
+        return false;
+    return submitFrozenAudio(g_recordPullScratch.data(), span.frames, frozen);
+}
+
+// The block is what this saved frame hears and what the shader reacts to.
+// If the pull decoder is gone, the take stops. The microphone is not a substitute.
+static void pullRealtimeFileAudio() {
+    if (!g_videoRecorder.is_recording() || !g_recordingSession.active())
+        return;
+    const RecordingSession::Frozen frozen = g_recordingSession.frozen();
+    if (frozen.producer != RecordingSession::ProducerKind::RealtimeFilePull)
+        return;
+    if (!g_audioSystem.IsRecordPullActive()) {
+        failRecordingTake("The recording audio file is no longer available. The take was stopped.");
+        return;
+    }
+    if (!pullFrozenFileBlock(frozen, true))
+        failRecordingTake("The recording audio file no longer matches this take. The take was stopped.");
+}
+
+// Starts a take from the menu settings. The policy runs before any device, file, encoder, or transport work.
+static bool beginRecording() {
+    if (g_videoRecorder.is_recording() || g_recordingSession.active())
+        return false;
+
+    const RecordingSession::Request request = currentRecordingRequest();
+    const RecordingSession::Decision preview = RecordingSession::EvaluateStart(request);
+    if (!preview.allowed) {
+        reportRecordingRefusal(preview.reason);
+        return false;
     }
 
     GLFWwindow* window = glfwGetCurrentContext();
     if (!window) {
-        g_recordingError = "Cannot start recording: no OpenGL window.";
-        g_consoleLog += "Recording: " + g_recordingError + "\n";
+        reportRecordingRefusal("Cannot start recording: no OpenGL window.");
         return false;
     }
     int fb_width = 0;
@@ -572,47 +721,44 @@ static bool beginRecording() {
     fb_height &= ~1;
     g_offlineAudioRemainder = 0;
 
-    // Realtime file audio is pulled per saved frame. The playback callback stays on the
-    // wall clock for the speakers and must not also feed the file.
-    const bool wantFilePull = g_recordAudio && !g_offlineRendering
-        && g_audioSystem.GetCurrentAudioSource() == AudioSystem::AudioSource::AudioFile
-        && g_audioSystem.IsAudioFileLoaded();
-    if (wantFilePull && !g_audioSystem.BeginRecordPull()) {
-        g_recordingError = "Could not open the audio file for recording.";
-        g_consoleLog += "Recording: " + g_recordingError + "\n";
-        return false;
-    }
+    RecordingStartContext start;
+    start.width = fb_width;
+    start.height = fb_height;
+    RecordingSession::StartHooks hooks;
+    hooks.context = &start;
+    hooks.failureReason = &start.failureReason;
+    hooks.prepareMicrophone = recordingPrepareMicrophone;
+    hooks.openFilePull = recordingOpenFilePull;
+    hooks.openEncoder = recordingOpenEncoder;
+    hooks.pauseAndSeek = recordingPauseAndSeek;
+    hooks.abandonFilePull = recordingAbandonFilePull;
 
-    const bool started = g_videoRecorder.start_recording(
-        g_recordingFilename, fb_width, fb_height, 60, g_recordingFormats[g_recordingFormat],
-        g_recordAudio,
-        static_cast<int>(g_audioSystem.GetCurrentInputSampleRate()),
-        static_cast<int>(g_audioSystem.GetCurrentInputChannels()),
-        g_offlineRendering,
-        static_cast<VideoRecorder::VideoQuality>(g_videoQuality),
-        static_cast<VideoRecorder::AudioBitrate>(g_audioBitrate),
-        wantFilePull);
-    if (!started) {
-        g_audioSystem.EndRecordPull();
-        noteRecordingFailure();
+    const RecordingSession::Decision decision = g_recordingSession.TryStart(request, hooks, nullptr);
+    if (!decision.allowed) {
+        if (start.failureReason != nullptr && start.failureReason[0] != '\0')
+            reportRecordingRefusal(start.failureReason);
+        else if (decision.reason != nullptr && decision.reason[0] != '\0'
+                 && std::string(decision.reason) != RecordingSession::kEncoderFailed)
+            reportRecordingRefusal(decision.reason);
+        else
+            noteRecordingFailure();
         return false;
     }
 
     g_recordingError.clear();
-    if (g_offlineRendering) {
-        g_offlineTime = g_timelineState.currentTime_seconds;
-        if (g_audioSystem.GetCurrentAudioSource() == AudioSystem::AudioSource::AudioFile) {
-            g_audioSystem.Pause();
-            const float duration = g_audioSystem.GetPlaybackDuration();
-            if (duration > 0.0f)
-                g_audioSystem.SetPlaybackProgress(g_offlineTime / duration);
-        }
-    }
     g_recordingStartTime = std::chrono::steady_clock::now();
     return true;
 }
 
 static void requestStartRecording() {
+    if (g_videoRecorder.is_recording() || g_recordingSession.active())
+        return;
+    const RecordingSession::Request request = currentRecordingRequest();
+    const RecordingSession::Decision preview = RecordingSession::EvaluateStart(request);
+    if (!preview.allowed) {
+        reportRecordingRefusal(preview.reason);
+        return;
+    }
     if (std::filesystem::exists(g_recordingFilename))
         g_recordingOverwritePending = true;
     else
@@ -713,7 +859,8 @@ void RenderMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Recording (F1)")) {
-            ImGui::InputText("Filename", g_recordingFilename, sizeof(g_recordingFilename));
+            if (ImGui::InputText("Filename", g_recordingFilename, sizeof(g_recordingFilename)))
+                noteNextTakeSettings();
             ImGui::SameLine();
             if (ImGui::Button("Browse")) {
                 IGFD::FileDialogConfig config;
@@ -727,6 +874,7 @@ void RenderMenuBar() {
                     const std::string filePath = ImGuiFileDialog::Instance()->GetFilePathName();
                     std::strncpy(g_recordingFilename, filePath.c_str(), sizeof(g_recordingFilename) - 1);
                     g_recordingFilename[sizeof(g_recordingFilename) - 1] = '\0';
+                    noteNextTakeSettings();
                 }
                 ImGuiFileDialog::Instance()->Close();
             }
@@ -737,21 +885,32 @@ void RenderMenuBar() {
                     if (ImGui::Selectable(g_recordingFormats[i], is_selected)) {
                         g_recordingFormat = i;
                         applyRecordingExtension();
+                        noteNextTakeSettings();
                     }
                     if (is_selected) ImGui::SetItemDefaultFocus();
                 }
                 ImGui::EndCombo();
             }
 
-            ImGui::Checkbox("Record Audio", &g_recordAudio);
-            ImGui::Checkbox("Offline Rendering (Smooth Video)", &g_offlineRendering);
-            ImGui::SameLine(); HelpMarker("Decouples rendering from real-time. Ensures smooth 60 FPS video even if the app runs slowly. Audio sync only works with Audio File source.");
+            bool recordAudio = g_recordAudio;
+            if (ImGui::Checkbox("Record Audio", &recordAudio) && recordAudio != g_recordAudio) {
+                if (!refuseRecordingChange(RecordingSession::ChangeKind::RecordAudio))
+                    g_recordAudio = recordAudio;
+            }
+            bool offlineRendering = g_offlineRendering;
+            if (ImGui::Checkbox("Offline Rendering (Smooth Video)", &offlineRendering) && offlineRendering != g_offlineRendering) {
+                if (!refuseRecordingChange(RecordingSession::ChangeKind::OfflineMode))
+                    g_offlineRendering = offlineRendering;
+            }
+            ImGui::SameLine(); HelpMarker("Decouples rendering from real-time. Ensures smooth 60 FPS video even if the app runs slowly. Offline rendering cannot record the microphone: use an audio file, or turn Record Audio off. The source, file, device, and these two options stay fixed until Stop.");
 
             const char* quality_items[] = { "Low", "Medium", "High", "Ultra" };
-            ImGui::Combo("Video Quality", &g_videoQuality, quality_items, IM_ARRAYSIZE(quality_items));
+            if (ImGui::Combo("Video Quality", &g_videoQuality, quality_items, IM_ARRAYSIZE(quality_items)))
+                noteNextTakeSettings();
 
             const char* bitrate_items[] = { "128 kbps", "192 kbps", "320 kbps", "Lossless (ALAC)" };
-            ImGui::Combo("Audio Bitrate", &g_audioBitrate, bitrate_items, IM_ARRAYSIZE(bitrate_items));
+            if (ImGui::Combo("Audio Bitrate", &g_audioBitrate, bitrate_items, IM_ARRAYSIZE(bitrate_items)))
+                noteNextTakeSettings();
 
             if (g_videoRecorder.is_recording()) {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.8f, 0.2f, 0.2f, 1.0f));
@@ -759,7 +918,8 @@ void RenderMenuBar() {
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.7f, 0.2f, 0.2f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
                 if (ImGui::Button("Stop Recording")) {
-                    g_videoRecorder.stop_recording();
+                    stopRecordingTake();
+                    g_recordingError.clear();
                 }
                 ImGui::PopStyleColor(4);
                 ImGui::SameLine();
@@ -771,6 +931,8 @@ void RenderMenuBar() {
                 duration -= minutes;
                 auto seconds = std::chrono::duration_cast<std::chrono::seconds>(duration);
                 ImGui::Text("Status: Recording... %02d:%02d:%02d", (int)hours.count(), (int)minutes.count(), (int)seconds.count());
+                if (!g_recordingError.empty())
+                    ImGui::TextWrapped("%s", g_recordingError.c_str());
 
             } else {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.7f, 0.2f, 1.0f));
@@ -2435,13 +2597,15 @@ static void DrawSourceToggle(bool show_label) {
     const float half = SourceSegmentWidth();
     const auto current = g_audioSystem.GetCurrentAudioSource();
     if (DrawSourceSegment("##SrcMic", "Microphone", current == AudioSystem::AudioSource::Microphone, true, half)) {
-        if (current != AudioSystem::AudioSource::Microphone) {
+        if (current != AudioSystem::AudioSource::Microphone
+            && !refuseRecordingChange(RecordingSession::ChangeKind::Source)) {
             g_audioSystem.SetCurrentAudioSource(AudioSystem::AudioSource::Microphone);
         }
     }
     ImGui::SameLine(0.0f, 0.0f);
     if (DrawSourceSegment("##SrcFile", "Audio File", current == AudioSystem::AudioSource::AudioFile, false, half)) {
-        if (current != AudioSystem::AudioSource::AudioFile) {
+        if (current != AudioSystem::AudioSource::AudioFile
+            && !refuseRecordingChange(RecordingSession::ChangeKind::Source)) {
             g_audioSystem.SetCurrentAudioSource(AudioSystem::AudioSource::AudioFile);
         }
     }
@@ -2569,7 +2733,12 @@ static void RenderTransportRow(bool thin) {
     }
     ImGui::SameLine(0.0f, 4.0f);
     if (TransportIconButton("##Stop", transport == AudioSystem::TransportState::Stopped, stop_color, TransportIcon::Stop)) {
-        g_audioSystem.Stop();
+        const bool microphoneTake = g_recordingSession.active()
+            && g_recordingSession.frozen().producer == RecordingSession::ProducerKind::MicrophoneCallback;
+        if (microphoneTake)
+            refuseRecordingChange(RecordingSession::ChangeKind::Device);
+        else
+            g_audioSystem.Stop();
     }
 
     char elapsed[16];
@@ -2631,7 +2800,8 @@ static void RenderNowPlayingBody(bool thin) {
             for (size_t i = 0; i < devices.size(); ++i) {
                 const bool is_selected = (selectedDeviceIndex == (int)i);
                 if (ImGui::Selectable(devices[i], is_selected)) {
-                    if (selectedDeviceIndex != (int)i) {
+                    if (selectedDeviceIndex != (int)i
+                        && !refuseRecordingChange(RecordingSession::ChangeKind::Device)) {
                         g_audioSystem.SetSelectedCaptureDeviceIndex(static_cast<int>(i));
                         g_audioSystem.InitializeAndStartSelectedCaptureDevice();
                     }
@@ -2737,7 +2907,8 @@ static void RenderNowPlayingBody(bool thin) {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
     if (ImGui::Button("Load##AudioFile", ImVec2(load_w, 0.0f))) {
-        g_audioSystem.LoadWavFile(audioFilePath);
+        if (!refuseRecordingChange(RecordingSession::ChangeKind::File))
+            g_audioSystem.LoadWavFile(audioFilePath);
     }
     ImGui::PopStyleColor(4);
 
@@ -2992,6 +3163,7 @@ int main(int argc, char** argv) {
     ImGui_ImplOpenGL3_Init("#version 330");
     g_themes.applyTheme("Bess Dark"); // Apply default theme
     g_editor.SetLanguageDefinition(TextEditor::LanguageDefinition::GLSL());
+    g_audioSystem.SetRecordingSession(&g_recordingSession);
     g_audioSystem.Initialize();
     g_audioSystem.RegisterListener(&g_videoRecorder); // Connect audio system to video recorder
 
@@ -3101,35 +3273,30 @@ int main(int argc, char** argv) {
         lastFrameTime = currentFrameTime;
 
         // --- Offline Rendering Logic ---
-        if (g_videoRecorder.is_recording() && g_offlineRendering) {
+        // The frozen take decides this, not the live Offline Rendering checkbox.
+        const bool offlineTake = g_videoRecorder.is_recording() && g_recordingSession.active()
+            && g_recordingSession.frozen().offline;
+        if (offlineTake) {
             deltaTime = 1.0f / 60.0f; // Fixed 60 FPS time step
             g_offlineTime += deltaTime;
-            
-            // Sync audio file playback position and extract audio for recording.
-            // Samples are pulled only when Record Audio is on. The device callback is not running:
-            // StopActiveDevice joins it, and add_audio_frame is the main-thread producer.
-            if (g_audioSystem.GetCurrentAudioSource() == AudioSystem::AudioSource::AudioFile && g_audioSystem.IsAudioFileLoaded()) {
+
+            // Samples are pulled only when this take records a file. The block is sized from
+            // the frozen rate and channel count. StopActiveDevice joins the callback so it
+            // cannot push alongside the main thread.
+            const RecordingSession::Frozen frozen = g_recordingSession.frozen();
+            if (frozen.source == RecordingSession::SourceKind::AudioFile && g_audioSystem.IsAudioFileLoaded()) {
                 g_audioSystem.StopActiveDevice();
 
                 float duration = g_audioSystem.GetPlaybackDuration();
                 if (duration > 0.0f)
                     g_audioSystem.SetPlaybackProgress(g_offlineTime / duration);
 
-                if (g_recordAudio) {
-                    const int sampleRate = static_cast<int>(g_audioSystem.GetCurrentInputSampleRate());
-                    const int channels = static_cast<int>(g_audioSystem.GetCurrentInputChannels());
-                    if (sampleRate > 0 && channels > 0) {
-                        g_offlineAudioRemainder += sampleRate;
-                        const int framesNeeded = static_cast<int>(g_offlineAudioRemainder / 60);
-                        g_offlineAudioRemainder %= 60;
-                        if (framesNeeded > 0) {
-                            std::vector<float> audioBuffer(static_cast<size_t>(framesNeeded) * static_cast<size_t>(channels));
-                            const ma_uint64 framesRead = g_audioSystem.ReadOfflineAudio(audioBuffer.data(), framesNeeded);
-                            if (framesRead > 0)
-                                g_videoRecorder.add_audio_frame(audioBuffer.data(), static_cast<int>(framesRead));
-                        }
-                    }
+                if (frozen.recordAudio && frozen.producer == RecordingSession::ProducerKind::OfflineFile) {
+                    if (!pullFrozenFileBlock(frozen, false))
+                        failRecordingTake("The offline audio file no longer matches this take. The take was stopped.");
                 }
+            } else if (frozen.recordAudio && frozen.producer == RecordingSession::ProducerKind::OfflineFile) {
+                failRecordingTake("The offline audio file is no longer available. The take was stopped.");
             }
         }
 
@@ -3138,9 +3305,15 @@ int main(int argc, char** argv) {
         // apart and the file plays those gaps as equal steps. While recording, step time
         // by exactly 1/60 and capture only that step. In-between refreshes repeat it.
         bool recordTick = false;
-        const bool realtimeRecording = g_videoRecorder.is_recording() && !g_offlineRendering;
-        if (!g_videoRecorder.is_recording())
+        const bool realtimeRecording = g_videoRecorder.is_recording() && g_recordingSession.active()
+            && !g_recordingSession.frozen().offline;
+        if (g_videoRecorder.is_recording() && !g_recordingSession.active())
+            g_videoRecorder.stop_recording();
+        if (!g_videoRecorder.is_recording()) {
             g_audioSystem.EndRecordPull();
+            if (g_recordingSession.active())
+                g_recordingSession.Stop();
+        }
         if (!realtimeRecording) {
             g_recordingClockLive = false;
         } else if (!g_recordingClockLive) {
@@ -3211,9 +3384,11 @@ int main(int argc, char** argv) {
 
         // File takes: the shader hears the same 1/60 block that is written into the file.
         // Held refreshes keep that picture, so the envelope must not decay between ticks.
-        const bool filePull = g_audioSystem.IsRecordPullActive();
-        if (filePull && recordTick)
+        const bool expectFilePull = g_videoRecorder.is_recording() && g_recordingSession.active()
+            && g_recordingSession.frozen().producer == RecordingSession::ProducerKind::RealtimeFilePull;
+        if (expectFilePull && recordTick)
             pullRealtimeFileAudio();
+        const bool filePull = g_audioSystem.IsRecordPullActive();
         if (!filePull || recordTick)
             g_audioSystem.ProcessAudio(filePull ? (1.0f / 60.0f) : deltaTime);
 
@@ -3247,7 +3422,7 @@ int main(int argc, char** argv) {
         // Determine the time value to be used by effects (iTime)
         // This is the core of "Timeline Control Logic" for shaders
         float currentTimeForEffects;
-        if (g_videoRecorder.is_recording() && g_offlineRendering) {
+        if (g_videoRecorder.is_recording() && g_recordingSession.active() && g_recordingSession.frozen().offline) {
              currentTimeForEffects = g_offlineTime;
         } else if (realtimeRecording) {
              currentTimeForEffects = g_timelineState.isEnabled
@@ -3398,7 +3573,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (g_videoRecorder.is_recording() && (g_offlineRendering || recordTick)) {
+        if (g_videoRecorder.is_recording() && g_recordingSession.active()
+            && (g_recordingSession.frozen().offline || recordTick)) {
             g_videoRecorder.add_video_frame_from_pbo(1.0f / 60.0f);
         }
 
@@ -3412,7 +3588,7 @@ int main(int argc, char** argv) {
 
     g_scene.clear();
     g_transitions.Shutdown();
-    g_videoRecorder.stop_recording();
+    stopRecordingTake();
     g_audioSystem.Shutdown();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
@@ -3435,10 +3611,12 @@ void processInput(GLFWwindow *window) {
     static bool f1_pressed = false;
     if (glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS) {
         if (!f1_pressed) {
-            if (g_videoRecorder.is_recording())
-                g_videoRecorder.stop_recording();
-            else
+            if (g_videoRecorder.is_recording()) {
+                stopRecordingTake();
+                g_recordingError.clear();
+            } else {
                 requestStartRecording();
+            }
             f1_pressed = true;
         }
     } else { f1_pressed = false; }

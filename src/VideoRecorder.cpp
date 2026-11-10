@@ -245,11 +245,17 @@ void VideoRecorder::anchor_audio_origin() {
     m_firstAudioTimeSet.store(true, std::memory_order_release);
 }
 
-void VideoRecorder::add_audio_frame(const float* samples, int num_samples) {
-    if (!m_recordAudio.load() || !recording.load() || !samples || num_samples <= 0 || input_audio_channels <= 0)
+void VideoRecorder::add_audio_frame(const float* samples, int frameCount, int channels, int sampleRate, size_t sampleCount) {
+    // Mismatch or a short buffer returns before the ring is touched. The stride below
+    // is the take's channel count, which BlockAccepted has already required to match.
+    if (!RecordingSession::BlockAccepted(input_audio_sample_rate, input_audio_channels,
+                                         m_recordAudio.load() && recording.load(),
+                                         frameCount, channels, sampleRate, sampleCount, sampleCount))
+        return;
+    if (!samples)
         return;
     anchor_audio_origin();
-    size_t remaining = static_cast<size_t>(num_samples);
+    size_t remaining = static_cast<size_t>(frameCount);
     const float* ptr = samples;
     while (remaining > 0 && recording.load()) {
         const size_t pushed = audio_ring_push(ptr, remaining);
@@ -276,7 +282,14 @@ void VideoRecorder::onAudioData(const float* samples, uint32_t frameCount, int c
     }
 
     if (samples && frameCount > 0) {
-        if (channels != input_audio_channels || sampleRate != input_audio_sample_rate) {
+        size_t sampleCount = 0;
+        if (channels > 0 && static_cast<size_t>(frameCount) <= (static_cast<size_t>(-1) / static_cast<size_t>(channels)))
+            sampleCount = static_cast<size_t>(frameCount) * static_cast<size_t>(channels);
+        // Same extent rule as add_audio_frame. Compares only; the callback still does not allocate or lock.
+        const bool accept = RecordingSession::BlockAccepted(
+            input_audio_sample_rate, input_audio_channels, true,
+            static_cast<int>(frameCount), channels, sampleRate, sampleCount, sampleCount);
+        if (!accept) {
             if (m_firstAudioTimeSet.load(std::memory_order_relaxed))
                 m_droppedAudioFrames.fetch_add(frameCount, std::memory_order_relaxed);
         } else {
@@ -293,10 +306,15 @@ void VideoRecorder::onAudioData(const float* samples, uint32_t frameCount, int c
     m_audioCallbackInside.fetch_sub(1, std::memory_order_acq_rel);
 }
 
-bool VideoRecorder::start_recording(const std::string& filename, int width, int height, int fps, const std::string& format, bool record_audio, int input_audio_sample_rate, int input_audio_channels, bool offline_mode, VideoQuality video_quality, AudioBitrate audio_bitrate, bool pull_audio) {
+bool VideoRecorder::start_recording(const std::string& filename, int width, int height, int fps, const std::string& format, bool record_audio, int input_audio_sample_rate, int input_audio_channels, bool offline_mode, VideoQuality video_quality, AudioBitrate audio_bitrate, bool pull_audio, RecordingSession::SourceKind audio_source) {
     if (recording.load()) {
         last_error = "Already recording.";
         std::cerr << "VideoRecorder: " << last_error << std::endl;
+        return false;
+    }
+    // Before the framebuffer check, the format guess, and setup_encoder, which opens the file.
+    if (const char* reason = RecordingSession::UnsupportedStartReason(audio_source, record_audio, offline_mode)) {
+        fail_start(reason);
         return false;
     }
     last_error.clear();

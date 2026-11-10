@@ -132,8 +132,11 @@ void AudioSystem::EnumerateCaptureDevices() {
 }
 
 bool AudioSystem::InitializeAndStartSelectedCaptureDevice() {
+    if (refuseRecordingChange(RecordingSession::ChangeKind::Device)) return false;
     if (!contextInitialized || !captureDevicesEnumerated || selectedActualCaptureDeviceIndex < 0) return false;
     if (miniaudioDeviceInitialized) StopActiveDevice();
+    // The running device is about to be replaced, including when the new open fails.
+    ++m_deviceGeneration;
 
     deviceConfig = ma_device_config_init(ma_device_type_capture);
     deviceConfig.capture.format   = ma_format_f32;
@@ -177,6 +180,7 @@ void AudioSystem::StopPlaybackDevice() {
 }
 
 void AudioSystem::LoadWavFile(const char* filePath) {
+    if (refuseRecordingChange(RecordingSession::ChangeKind::File)) return;
     // The playback callback is reading m_decoder; stop it (ma_device_uninit joins the
     // device thread) and hold m_decoderMutex so the swap can never overlap a read.
     EndRecordPull();
@@ -185,6 +189,8 @@ void AudioSystem::LoadWavFile(const char* filePath) {
         std::lock_guard<std::mutex> decoderLock(m_decoderMutex);
         if (audioFileLoaded.load(std::memory_order_relaxed)) ma_decoder_uninit(&m_decoder);
         audioFileLoaded.store(false, std::memory_order_relaxed);
+        // The previous decoder is gone, whether or not the new file opens.
+        ++m_fileGeneration;
         m_playbackCursorFrames.store(0, std::memory_order_relaxed);
         m_loadedFilePath.clear();
         if (!filePath || filePath[0] == '\0') return;
@@ -210,37 +216,46 @@ void AudioSystem::LoadWavFile(const char* filePath) {
     }
 }
 
-ma_uint64 AudioSystem::ReadOfflineAudio(float* pOutput, ma_uint32 frameCount) {
+ma_uint64 AudioSystem::ReadOfflineAudio(float* pOutput, ma_uint32 frameCount, ma_uint32 expectedRate, ma_uint32 expectedChannels) {
+    if (pOutput == nullptr || frameCount == 0 || expectedRate == 0 || expectedChannels == 0) return 0;
     if (!audioFileLoaded.load(std::memory_order_acquire)) return 0;
 
     ma_uint64 framesRead = 0;
-    ma_uint32 channels = 0;
     {
         // Main-thread read of the decoder; the audio thread takes this lock with try_lock
-        // only, so it can never be blocked by this.
+        // only, so it can never be blocked by this. The shape is checked before the read
+        // so a stereo decoder cannot write into a buffer sized for a later mono selector.
         std::lock_guard<std::mutex> decoderLock(m_decoderMutex);
-        channels = m_decoder.outputChannels;
+        if (!audioFileLoaded.load(std::memory_order_relaxed)) return 0;
+        if (m_decoder.outputChannels != expectedChannels || m_decoder.outputSampleRate != expectedRate)
+            return 0;
         ma_decoder_read_pcm_frames(&m_decoder, pOutput, frameCount, &framesRead);
         ma_uint64 cursor = 0;
         ma_decoder_get_cursor_in_pcm_frames(&m_decoder, &cursor);
         m_playbackCursorFrames.store(cursor, std::memory_order_relaxed);
     }
 
-    // Process for visualization (FFT)
-    float* pSamples = static_cast<float*>(pOutput);
-    applyEqualizer(m_mainEq, pSamples, static_cast<ma_uint32>(framesRead), static_cast<int>(channels), audioFileSampleRate);
+    if (framesRead < frameCount) {
+        const size_t written = static_cast<size_t>(framesRead) * static_cast<size_t>(expectedChannels);
+        const size_t total = static_cast<size_t>(frameCount) * static_cast<size_t>(expectedChannels);
+        std::memset(pOutput + written, 0, (total - written) * sizeof(float));
+    }
 
-    // Feed the FFT ring (mono for mono, pair-averaged for anything with >1 channel)
-    pushFileFftSamples(pSamples, (size_t)framesRead, (size_t)channels, false);
+    // Process for visualization (FFT). EQ sees the decoded frames; the pad stays silence.
+    float* pSamples = static_cast<float*>(pOutput);
+    applyEqualizer(m_mainEq, pSamples, static_cast<ma_uint32>(framesRead), static_cast<int>(expectedChannels), expectedRate);
+
+    // Feed the FFT ring, including the silence after the file ends.
+    pushFileFftSamples(pSamples, (size_t)frameCount, (size_t)expectedChannels, false);
 
     // Calculate amplitude (M12: no m_amplitudeScale here - GetCurrentAmplitude() applies it)
-    ma_uint32 totalSamples = (ma_uint32)framesRead * channels;
+    const size_t totalSamples = static_cast<size_t>(frameCount) * static_cast<size_t>(expectedChannels);
     float sumOfAbsoluteSamples = 0.0f;
-    for (ma_uint32 i = 0; i < totalSamples; ++i) sumOfAbsoluteSamples += fabsf(pSamples[i]);
+    for (size_t i = 0; i < totalSamples; ++i) sumOfAbsoluteSamples += fabsf(pSamples[i]);
     currentAudioAmplitude.store(totalSamples > 0 ? (sumOfAbsoluteSamples / totalSamples) : 0.0f,
                                 std::memory_order_relaxed);
 
-    return framesRead;
+    return frameCount;
 }
 
 // Microphone path. The original code appended frameCount * channels raw (interleaved)
@@ -306,12 +321,18 @@ bool AudioSystem::IsRecordPullActive() const {
     return m_recordPullActive.load(std::memory_order_acquire);
 }
 
-ma_uint64 AudioSystem::ReadRecordPull(float* pOutput, ma_uint32 frameCount) {
+ma_uint64 AudioSystem::ReadRecordPull(float* pOutput, ma_uint32 frameCount, ma_uint32 expectedRate, ma_uint32 expectedChannels) {
     if (!m_recordPullActive.load(std::memory_order_relaxed) || pOutput == nullptr || frameCount == 0)
+        return 0;
+    if (expectedRate == 0 || expectedChannels == 0)
+        return 0;
+    // The pull decoder is main-thread only. Refuse before the read when it is not the
+    // shape the take froze, so the scratch buffer cannot be overrun.
+    if (m_recordDecoder.outputChannels != expectedChannels || m_recordDecoder.outputSampleRate != expectedRate)
         return 0;
 
     ma_uint64 framesRead = 0;
-    const ma_uint32 channels = m_recordDecoder.outputChannels;
+    const ma_uint32 channels = expectedChannels;
     ma_decoder_read_pcm_frames(&m_recordDecoder, pOutput, frameCount, &framesRead);
     if (framesRead < frameCount) {
         std::memset(pOutput + framesRead * channels, 0,
@@ -319,7 +340,7 @@ ma_uint64 AudioSystem::ReadRecordPull(float* pOutput, ma_uint32 frameCount) {
     }
 
     // Same curve as the speakers. This stream has its own filter history (m_mainEq).
-    applyEqualizer(m_mainEq, pOutput, frameCount, static_cast<int>(channels), m_recordDecoder.outputSampleRate);
+    applyEqualizer(m_mainEq, pOutput, frameCount, static_cast<int>(channels), expectedRate);
 
     // The picture for this frame has to react to these samples, including the silence
     // after the file ends, so the blocking push cannot drop the block.
@@ -415,21 +436,60 @@ ma_uint32 AudioSystem::GetCurrentInputChannels() const {
     return 1; // Fallback default
 }
 
+void AudioSystem::ReadConcreteInputFormat(int& sampleRate, int& channels) const {
+    sampleRate = 0;
+    channels = 0;
+    if (currentAudioSource.load(std::memory_order_relaxed) == AudioSource::Microphone) {
+        if (!miniaudioDeviceInitialized.load(std::memory_order_relaxed)) return;
+        sampleRate = static_cast<int>(m_captureSampleRate.load(std::memory_order_relaxed));
+        channels = static_cast<int>(m_captureChannels.load(std::memory_order_relaxed));
+        return;
+    }
+    if (currentAudioSource.load(std::memory_order_relaxed) == AudioSource::AudioFile) {
+        if (!audioFileLoaded.load(std::memory_order_relaxed)) return;
+        sampleRate = static_cast<int>(audioFileSampleRate);
+        channels = static_cast<int>(audioFileChannels);
+    }
+}
+
+bool AudioSystem::ReadLoadedFileFormat(int& sampleRate, int& channels) const {
+    sampleRate = 0;
+    channels = 0;
+    if (!audioFileLoaded.load(std::memory_order_acquire))
+        return false;
+    sampleRate = static_cast<int>(audioFileSampleRate);
+    channels = static_cast<int>(audioFileChannels);
+    return sampleRate > 0 && channels > 0;
+}
+
+bool AudioSystem::refuseRecordingChange(RecordingSession::ChangeKind kind) {
+    if (m_recordingSession == nullptr) return false;
+    const RecordingSession::Decision decision = m_recordingSession->EvaluateChange(kind);
+    if (decision.allowed) return false;
+    if (decision.reason != nullptr && decision.reason[0] != '\0')
+        AppendToErrorLog(decision.reason);
+    return true;
+}
+
 // --- Setters ---
 void AudioSystem::SetSelectedCaptureDeviceIndex(int index) {
+    if (refuseRecordingChange(RecordingSession::ChangeKind::Device)) return;
+    int next = -1;
     if (captureDevicesEnumerated && index >= 0 && index < (int)miniaudioCaptureDevice_StdString_Names.size()) {
-        selectedActualCaptureDeviceIndex = index;
+        next = index;
     } else if (captureDevicesEnumerated && !miniaudioCaptureDevice_StdString_Names.empty()) {
-        selectedActualCaptureDeviceIndex = 0;
-    } else {
-        selectedActualCaptureDeviceIndex = -1;
+        next = 0;
     }
+    if (next != selectedActualCaptureDeviceIndex)
+        ++m_deviceGeneration;
+    selectedActualCaptureDeviceIndex = next;
 }
 
 void AudioSystem::SetAudioLinkEnabled(bool enabled) { enableAudioShaderLink = enabled; }
 
 void AudioSystem::SetCurrentAudioSource(AudioSource source) {
     if (currentAudioSource.load(std::memory_order_relaxed) == source) return;
+    if (refuseRecordingChange(RecordingSession::ChangeKind::Source)) return;
     currentAudioSource.store(source, std::memory_order_release);
     currentAudioAmplitude.store(0.0f, std::memory_order_relaxed);
     StopActiveDevice();
@@ -475,6 +535,15 @@ void AudioSystem::Pause() {
 }
 
 void AudioSystem::Stop() {
+    // Transport stop uninits the capture device. That would drop the microphone
+    // producer out from under a take, so it waits until recording itself stops.
+    if (m_recordingSession != nullptr && m_recordingSession->active()
+        && m_recordingSession->frozen().producer == RecordingSession::ProducerKind::MicrophoneCallback) {
+        const RecordingSession::Decision decision = m_recordingSession->EvaluateChange(RecordingSession::ChangeKind::Device);
+        if (decision.reason != nullptr && decision.reason[0] != '\0')
+            AppendToErrorLog(decision.reason);
+        return;
+    }
     m_isPlaying.store(false, std::memory_order_relaxed);
     m_transportState.store(TransportState::Stopped, std::memory_order_relaxed);
     {

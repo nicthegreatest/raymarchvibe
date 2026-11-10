@@ -4,6 +4,7 @@
 #include "miniaudio.h"
 #include "dj_fft.h"
 #include "IAudioListener.h"
+#include "RecordingSession.h"
 #include <atomic>
 #include <mutex>
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <map>
 #include <cstring>
 #include <complex>
+#include <cstdint>
 
 #define AUDIO_FILE_PATH_BUFFER_SIZE 256
 
@@ -97,7 +99,9 @@ public:
     bool InitializeAndStartSelectedCaptureDevice();
     void StopActiveDevice();
     void LoadWavFile(const char* filePath);
-    ma_uint64 ReadOfflineAudio(float* pOutput, ma_uint32 frameCount);
+    // Reads frameCount frames. Pads a short read with silence. Returns frameCount, or 0
+    // without writing when no file is loaded or the decoder is not expectedRate/expectedChannels.
+    ma_uint64 ReadOfflineAudio(float* pOutput, ma_uint32 frameCount, ma_uint32 expectedRate, ma_uint32 expectedChannels);
 
     // Realtime file recording. Opens a second decoder at the current playback cursor so
     // the speakers keep reading the playback decoder. Each saved frame then pulls exactly
@@ -106,9 +110,10 @@ public:
     bool BeginRecordPull();
     void EndRecordPull();
     bool IsRecordPullActive() const;
-    // Reads frameCount frames, pads a short read with silence, and feeds the FFT from
-    // that block. Returns frameCount, or 0 when no pull is active.
-    ma_uint64 ReadRecordPull(float* pOutput, ma_uint32 frameCount);
+    // Reads frameCount frames at the frozen rate and channel count. A short read is
+    // padded with silence. Returns frameCount, or 0 without writing when no pull is
+    // active or the decoder shape is not the expected one.
+    ma_uint64 ReadRecordPull(float* pOutput, ma_uint32 frameCount, ma_uint32 expectedRate, ma_uint32 expectedChannels);
 
     // Audio Processing (called from main thread). frameDeltaSeconds is the frame time the
     // main loop already computed; the envelope is advanced with it rather than measuring
@@ -139,6 +144,16 @@ public:
     const std::array<float, 4>& GetAudioBandsAtt() const;
     ma_uint32 GetCurrentInputSampleRate() const;
     ma_uint32 GetCurrentInputChannels() const;
+    // Rate and channels of the source that is actually open. Both are 0 when the
+    // microphone has not been started or no file is loaded. Unlike the getters above,
+    // this does not invent a 48000 Hz mono default.
+    void ReadConcreteInputFormat(int& sampleRate, int& channels) const;
+    // The open file's rate and channel count, ignoring the live source selector.
+    bool ReadLoadedFileFormat(int& sampleRate, int& channels) const;
+    uint64_t FileGeneration() const { return m_fileGeneration; }
+    uint64_t DeviceGeneration() const { return m_deviceGeneration; }
+    // While the session is active, source, file, and capture-device changes are refused.
+    void SetRecordingSession(RecordingSession* session) { m_recordingSession = session; }
 
     // Setters
     void SetSelectedCaptureDeviceIndex(int index);
@@ -324,6 +339,11 @@ private:
     std::vector<const char*>    miniaudioCaptureDevice_CString_Names;   // main thread only
     int selectedActualCaptureDeviceIndex;                              // main thread only
     std::atomic<AudioSource> currentAudioSource;
+    // Bumped when the opened file or the capture device actually changes. A refused
+    // mid-take call leaves the value alone. Main thread only.
+    uint64_t m_fileGeneration = 0;
+    uint64_t m_deviceGeneration = 0;
+    RecordingSession* m_recordingSession = nullptr;
 
     // Audio file playback data (main thread only)
     std::vector<float> audioFileSamples;
@@ -349,6 +369,8 @@ private:
     // playback callback use try_lock. A main-thread record pull may block.
     void pushMicFftSamples(const float* pSamples, size_t frameCount, size_t channels);
     void pushFileFftSamples(const float* pSamples, size_t frameCount, size_t channels, bool block);
+    // True when a live take refuses this change. The previous device, file, or source stays.
+    bool refuseRecordingChange(RecordingSession::ChangeKind kind);
 
     // Cascaded peaking filters. m_callbackEq is audio-thread only. m_mainEq is main-thread
     // only (offline read and the record pull, which run while the playback callback is live).

@@ -352,6 +352,7 @@ add_executable(RaymarchVibe
   src/Renderer.cpp          # <-- ADDED Renderer.cpp
   src/TransitionRenderer.cpp
   src/VideoRecorder.cpp
+  src/RecordingSession.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp
@@ -449,6 +450,7 @@ add_executable(RaymarchVibeTests
   tests/test_writer.cpp
   tests/test_editor.cpp
   tests/test_shadertoy.cpp
+  tests/test_recording_session.cpp
   tests/output_node_ui_stub.cpp
   src/Utils.cpp
   src/GraphAlgo.cpp
@@ -457,15 +459,19 @@ add_executable(RaymarchVibeTests
   src/EditorSession.cpp
   src/ShadertoyLog.cpp
   src/OutputNode.cpp
+  src/RecordingSession.cpp
+  src/AudioSystem.cpp
 )
 
 target_include_directories(RaymarchVibeTests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/include
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${CMAKE_CURRENT_SOURCE_DIR}/tests
+  ${miniaudio_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/vendor/dj_fft
 )
 
-target_link_libraries(RaymarchVibeTests PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(RaymarchVibeTests PRIVATE nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
 
 target_compile_definitions(RaymarchVibeTests PRIVATE
   RAYMARCHVIBE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"

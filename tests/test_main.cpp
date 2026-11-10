@@ -7,6 +7,7 @@ void TestScene();
 void TestWriter();
 void TestEditor();
 void TestShadertoy();
+void TestRecordingSession();
 
 int main() {
     TestGraph();
@@ -14,6 +15,7 @@ int main() {
     TestWriter();
     TestEditor();
     TestShadertoy();
+    TestRecordingSession();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

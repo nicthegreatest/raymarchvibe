@@ -13,6 +13,8 @@
 - `GEMINI.md` (content moved into `AGENTS.md` and the shader docs) and `MORPHING_PARTICLES_PALETTE_FIX.md` (its palette rules are now in `SHADERS.md` 4.3). The originals are kept in `backups/docs-2026-10-24/`.
 
 ### Fixed
+- **Recording session:** a take keeps the audio source, the file, the microphone, the sample rate, the channel count, Record Audio, and offline or realtime mode until Stop. Changing any of those during the take is refused, in the menu and in the audio controls, and the block written into the file is sized from that frozen shape. A block that does not match is dropped. If the audio-file reader for a realtime take disappears, the take stops instead of switching over to the microphone.
+- **Offline microphone:** starting a recording with Offline Rendering, the microphone, and Record Audio is refused, with an explanation, before the microphone, the audio file, or the output file is opened. A realtime microphone take, an audio file (realtime or offline), and offline with Record Audio off still start. The source is not switched for you.
 - **Unlink:** clearing an input no longer reads that pin. Unlink on a node, including Ctrl+click, also drops an output wire fed by that node.
 - **Duplicate:** duplicating a node no longer grows the scene while it is being walked. A duplicated output node gets its own id, and deleting the copy leaves the original.
 - **Load Scene:** the new scene is built before the current one is replaced. A disconnected pin stored as null loads. Image nodes load with the scene. A bad file, a missing image, a duplicate id, an unknown node, or a cycle keeps the scene you already have. An empty scene shows a blank frame instead of a freed node.
