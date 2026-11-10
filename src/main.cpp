@@ -53,6 +53,8 @@
 #include "EditorSession.h"
 #include "SceneDocument.h"
 #include "SceneMaterialize.h"
+#include "InputOwnership.h"
+#include "TimelineModel.h"
 #include "Utils.h"
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/glm.hpp>
@@ -75,6 +77,7 @@ void mouse_cursor_position_callback(GLFWwindow* window, double xpos, double ypos
 void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 void drop_callback(GLFWwindow* window, int count, const char** paths);
+void window_focus_callback(GLFWwindow* window, int focused);
 
 // New: GLFW error callback function
 void glfw_error_callback(int error, const char* description) {
@@ -92,6 +95,8 @@ void RenderShadertoyWindow();
 void RenderFpsMeter();
 void RenderCameraHelpText();
 static void RenderHotReloadPrompt();
+static void EndCameraGestures(GestureEvent event);
+static void SeedSceneTracks();
 
 std::vector<Effect*> GetRenderOrder(const std::vector<Effect*>& activeEffects, std::string& error);
 
@@ -163,7 +168,8 @@ static int g_hotReloadAskNode = -1;
 static std::filesystem::file_time_type g_hotReloadAskStamp{};
 static int g_hotReloadDeclinedNode = -1;
 static std::filesystem::file_time_type g_hotReloadDeclinedStamp{};
-static int g_selectedTimelineItem = -1;
+static int g_selectedTimelineKey = -1;
+static TimelineDrag g_timelineDrag;
 static Renderer g_renderer;
 static TransitionRenderer g_transitions;
 // The picture last put on screen. A node click blends from this, even if ImNodes had cleared g_selectedEffect.
@@ -182,9 +188,7 @@ static float g_cameraRadius = 5.0f;
 static float g_cameraAzimuth = 0.0f;
 static float g_cameraPolar = glm::pi<float>() / 2.0f;
 static glm::vec3 g_cameraTarget = glm::vec3(0.0f, 0.0f, 0.0f);
-static bool g_isDragging = false;
-static bool g_isTilting = false;
-static bool g_isRotatingLight = false;
+static CameraGestureState g_cameraGestures;
 static float g_lightRadius = 5.0f;
 static float g_lightAzimuth = 0.0f;
 static float g_lightPolar = glm::pi<float>() / 2.0f;
@@ -853,7 +857,10 @@ void RenderMenuBar() {
             ImGui::MenuItem("Timeline", nullptr, &g_showTimelineWindow);
             ImGui::MenuItem("Shadertoy", nullptr, &g_showShadertoyWindow);
             ImGui::Separator();
+            const bool cameraControlsBefore = g_cameraControlsEnabled;
             ImGui::MenuItem("Camera Controls", nullptr, &g_cameraControlsEnabled);
+            if (cameraControlsBefore != g_cameraControlsEnabled)
+                EndCameraGestures(GestureEvent::Disable);
             ImGui::Separator();
             ImGui::MenuItem("Toggle All GUI", "Spacebar", &g_showGui);
             ImGui::EndMenu();
@@ -1188,6 +1195,27 @@ void RenderShaderEditorWindow() {
 //     ImGui::End();
 // }
 
+static void SeedSceneTracks() {
+    for (size_t i = 0; i < g_scene.size(); ++i) {
+        if (g_scene[i])
+            g_scene[i]->track = SeededTrack(g_scene[i]->track, i);
+    }
+}
+
+static void ReleaseShaderMouse() {
+    g_mouseState[2] = -std::fabs(g_mouseState[2]);
+    g_mouseState[3] = -std::fabs(g_mouseState[3]);
+}
+
+static void EndCameraGestures(GestureEvent event) {
+    const bool shaderBefore = g_cameraGestures.ShaderMouse();
+    GestureInput input;
+    input.event = event;
+    g_cameraGestures.Apply(input);
+    if (shaderBefore)
+        ReleaseShaderMouse();
+}
+
 void RenderTimelineWindow() {
     ImGui::Begin("Timeline", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
@@ -1228,28 +1256,24 @@ void RenderTimelineWindow() {
     ImGui::PopItemWidth();
 
     ImGui::Separator();
+    SeedSceneTracks();
     std::vector<ImGui::TimelineItem> timelineItems;
-    static std::vector<int> track_indices_storage;
-
-    if (track_indices_storage.size() < g_scene.size()) {
-        track_indices_storage.resize(g_scene.size());
-    }
 
     for (size_t i = 0; i < g_scene.size(); ++i) {
         if (!g_scene[i]) {
             continue;
         }
-        track_indices_storage[i] = i % 4;
         timelineItems.push_back({
-            g_scene[i]->name.c_str(),
+            g_scene[i]->id,
+            g_scene[i]->name,
             &g_scene[i]->startTime,
             &g_scene[i]->endTime,
-            &track_indices_storage[i]
+            &g_scene[i]->track
         });
     }
 
-    bool timeline_event = ImGui::SimpleTimeline("Scene", timelineItems, &g_timelineState.currentTime_seconds, &g_selectedTimelineItem,
-                               4, // num_tracks
+    bool timeline_event = ImGui::SimpleTimeline("Scene", timelineItems, &g_timelineState.currentTime_seconds, &g_selectedTimelineKey,
+                               &g_timelineDrag, g_sceneEpoch.current, kTimelineTrackCount,
                                0.0f, // sequence_total_start_time_seconds
                                g_timelineState.totalDuration_seconds, // sequence_total_end_time_seconds
                                g_timelineState.horizontalScroll_seconds, // Pass scroll
@@ -1257,13 +1281,11 @@ void RenderTimelineWindow() {
                                );
 
     if (timeline_event) {
-        if (g_selectedTimelineItem >= 0 && static_cast<size_t>(g_selectedTimelineItem) < g_scene.size()) {
-            if (g_scene[g_selectedTimelineItem]) {
-                g_selectedEffect = g_scene[g_selectedTimelineItem].get();
-                if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
-                    g_editor.SetText(se->GetShaderSource());
-                    ClearErrorMarkers();
-                }
+        if (Effect* selected = FindEffectById(g_selectedTimelineKey)) {
+            g_selectedEffect = selected;
+            if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
+                g_editor.SetText(se->GetShaderSource());
+                ClearErrorMarkers();
             }
         }
     }
@@ -1449,8 +1471,11 @@ void RenderNodeEditorWindow() {
 
     ImNodes::EndNodeEditor();
 
-    // Handle deletion of nodes via Delete key
-    if (ImGui::IsKeyReleased(ImGuiKey_Delete))
+    // Delete removes the canvas selection only. A text field, or any other focused panel, keeps the key.
+    const bool canvasOwnsKeyboard = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) ||
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    if (ImGui::IsKeyReleased(ImGuiKey_Delete) &&
+        ShortcutAllowed(ShortcutKey::Delete, ImGui::GetIO().WantTextInput, canvasOwnsKeyboard))
     {
         const int num_selected_nodes = ImNodes::NumSelectedNodes();
         if (num_selected_nodes > 0)
@@ -1592,6 +1617,11 @@ void RenderNodeEditorWindow() {
                 }
             }
 
+            // Node id, then each parameter, then the widget role. Another node with the same uniforms stays separate.
+            ImGui::PushID(current_effect->id);
+            if (auto* shaderNode = dynamic_cast<ShaderEffect*>(current_effect))
+                shaderNode->SetInterfaceEpoch(g_sceneEpoch.current);
+
             // Display editable name
             char name_buffer[128];
             strncpy(name_buffer, current_effect->GetEffectName().c_str(), sizeof(name_buffer) - 1);
@@ -1606,6 +1636,7 @@ void RenderNodeEditorWindow() {
 
             // Render specific UI for the effect
             current_effect->RenderUI();
+            ImGui::PopID();
 
         } else {
             ImGui::Text("Error: Selected node ID %d not found.", node_id);
@@ -3125,6 +3156,8 @@ int main(int argc, char** argv) {
     glfwSetMouseButtonCallback(window, mouse_button_callback);
     glfwSetScrollCallback(window, scroll_callback);
     glfwSetDropCallback(window, drop_callback);
+    // Before ImGui init, so ImGui chains its own focus callback onto this one.
+    glfwSetWindowFocusCallback(window, window_focus_callback);
 
     g_renderer.Init();
     g_transitions.Init(g_renderer, SCR_WIDTH, SCR_HEIGHT);
@@ -3601,40 +3634,41 @@ int main(int argc, char** argv) {
 
 // All callbacks and other helpers here
 void processInput(GLFWwindow *window) {
+    // Escape still closes the window while a text field is focused. That is unchanged.
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
         glfwSetWindowShouldClose(window, true);
-    static bool space_pressed = false;
-    if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) {
-        if (!space_pressed) { g_showGui = !g_showGui; space_pressed = true; }
-    } else { space_pressed = false; }
 
-    static bool f1_pressed = false;
-    if (glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS) {
-        if (!f1_pressed) {
-            if (g_videoRecorder.is_recording()) {
-                stopRecordingTake();
-                g_recordingError.clear();
-            } else {
-                requestStartRecording();
-            }
-            f1_pressed = true;
+    const bool textInput = ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput;
+    static KeyLatch spaceLatch;
+    if (spaceLatch.Poll(glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS,
+                        ShortcutAllowed(ShortcutKey::Space, textInput, false)))
+        g_showGui = !g_showGui;
+
+    static KeyLatch f1Latch;
+    if (f1Latch.Poll(glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS,
+                     ShortcutAllowed(ShortcutKey::F1, textInput, false))) {
+        if (g_videoRecorder.is_recording()) {
+            stopRecordingTake();
+            g_recordingError.clear();
+        } else {
+            requestStartRecording();
         }
-    } else { f1_pressed = false; }
+    }
 
-    static bool f2_pressed = false;
-    if (glfwGetKey(window, GLFW_KEY_F2) == GLFW_PRESS) {
-        if (!f2_pressed) { g_showNodeEditorWindow = !g_showNodeEditorWindow; f2_pressed = true; }
-    } else { f2_pressed = false; }
+    static KeyLatch f2Latch;
+    if (f2Latch.Poll(glfwGetKey(window, GLFW_KEY_F2) == GLFW_PRESS,
+                     ShortcutAllowed(ShortcutKey::F2, textInput, false)))
+        g_showNodeEditorWindow = !g_showNodeEditorWindow;
 
-    static bool f3_pressed = false;
-    if (glfwGetKey(window, GLFW_KEY_F3) == GLFW_PRESS) {
-        if (!f3_pressed) { g_showAudioWindow = !g_showAudioWindow; f3_pressed = true; }
-    } else { f3_pressed = false; }
+    static KeyLatch f3Latch;
+    if (f3Latch.Poll(glfwGetKey(window, GLFW_KEY_F3) == GLFW_PRESS,
+                     ShortcutAllowed(ShortcutKey::F3, textInput, false)))
+        g_showAudioWindow = !g_showAudioWindow;
 
-    static bool f4_pressed = false;
-    if (glfwGetKey(window, GLFW_KEY_F4) == GLFW_PRESS) {
-        if (!f4_pressed) { g_showFpsMeter = !g_showFpsMeter; f4_pressed = true; }
-    } else { f4_pressed = false; }
+    static KeyLatch f4Latch;
+    if (f4Latch.Poll(glfwGetKey(window, GLFW_KEY_F4) == GLFW_PRESS,
+                     ShortcutAllowed(ShortcutKey::F4, textInput, false)))
+        g_showFpsMeter = !g_showFpsMeter;
 }
 void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
     (void)window;
@@ -3649,14 +3683,14 @@ void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
 void mouse_cursor_position_callback(GLFWwindow* window, double xpos, double ypos) {
     (void)window;
     ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantCaptureMouse) {
+    if (AppMayReadPointer(io.WantCaptureMouse)) {
         if (g_cameraControlsEnabled) {
             float xoffset = xpos - g_lastMouseX;
             float yoffset = g_lastMouseY - ypos; // reversed since y-coordinates go from top to bottom
             g_lastMouseX = xpos;
             g_lastMouseY = ypos;
 
-            if (g_isDragging) { // Right-click drag to pan target
+            if (g_cameraGestures.Dragging()) { // Right-click drag to pan target
                 float sensitivity = 0.005f;
                 xoffset *= sensitivity;
                 yoffset *= sensitivity;
@@ -3674,7 +3708,7 @@ void mouse_cursor_position_callback(GLFWwindow* window, double xpos, double ypos
                 g_cameraTarget -= right * xoffset;
                 g_cameraTarget += up * yoffset;
 
-            } else if (g_isTilting) { // Left-click drag to orbit
+            } else if (g_cameraGestures.Tilting()) { // Left-click drag to orbit
                 float sensitivity = 0.005f;
                 xoffset *= sensitivity;
                 yoffset *= sensitivity;
@@ -3684,7 +3718,7 @@ void mouse_cursor_position_callback(GLFWwindow* window, double xpos, double ypos
 
                 // Clamp polar angle to avoid flipping
                 g_cameraPolar = glm::clamp(g_cameraPolar, 0.1f, glm::pi<float>() - 0.1f);
-            } else if (g_isRotatingLight) { // Ctrl + Left-click drag to orbit light
+            } else if (g_cameraGestures.RotatingLight()) { // Ctrl + Left-click drag to orbit light
                 float sensitivity = 0.005f;
                 xoffset *= sensitivity;
                 yoffset *= sensitivity;
@@ -3704,49 +3738,42 @@ void mouse_cursor_position_callback(GLFWwindow* window, double xpos, double ypos
     }
 }
 void mouse_button_callback(GLFWwindow* window, int button, int action, int mods) {
-    (void)window; 
     ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantCaptureMouse) {
-        if (g_cameraControlsEnabled) {
-            if (button == GLFW_MOUSE_BUTTON_RIGHT) {
-                if (action == GLFW_PRESS) {
-                    g_isDragging = true;
-                    glfwGetCursorPos(window, &g_lastMouseX, &g_lastMouseY);
-                } else if (action == GLFW_RELEASE) {
-                    g_isDragging = false;
-                }
-            } else if (button == GLFW_MOUSE_BUTTON_LEFT) {
-                if (action == GLFW_PRESS) {
-                    if (mods & GLFW_MOD_CONTROL) {
-                        g_isRotatingLight = true;
-                    } else {
-                        g_isTilting = true;
-                    }
-                    glfwGetCursorPos(window, &g_lastMouseX, &g_lastMouseY);
-                } else if (action == GLFW_RELEASE) {
-                    g_isTilting = false;
-                    g_isRotatingLight = false;
-                }
-            }
-        } else {
-            if(button == GLFW_MOUSE_BUTTON_LEFT) {
-                if(action == GLFW_PRESS) {
-                    g_mouseState[2] = g_mouseState[0];
-                    g_mouseState[3] = g_mouseState[1];
-                } else if (action == GLFW_RELEASE) {
-                    g_mouseState[2] = -std::abs(g_mouseState[2]);
-                    g_mouseState[3] = -std::abs(g_mouseState[3]);
-                }
-            }
-        }
+    if (action != GLFW_PRESS && action != GLFW_RELEASE)
+        return;
+
+    const bool shaderBefore = g_cameraGestures.ShaderMouse();
+    GestureInput input;
+    input.event = action == GLFW_PRESS ? GestureEvent::Press : GestureEvent::Release;
+    input.button = button == GLFW_MOUSE_BUTTON_LEFT ? PointerButton::Left
+        : button == GLFW_MOUSE_BUTTON_RIGHT ? PointerButton::Right
+        : PointerButton::Other;
+    input.controlDown = (mods & GLFW_MOD_CONTROL) != 0;
+    input.imguiWantsMouse = io.WantCaptureMouse;
+    input.cameraControlsEnabled = g_cameraControlsEnabled;
+    g_cameraGestures.Apply(input);
+
+    if (shaderBefore && !g_cameraGestures.ShaderMouse())
+        ReleaseShaderMouse();
+    if (!shaderBefore && g_cameraGestures.ShaderMouse()) {
+        g_mouseState[2] = g_mouseState[0];
+        g_mouseState[3] = g_mouseState[1];
     }
+    if (action == GLFW_PRESS && (g_cameraGestures.Dragging() || g_cameraGestures.Tilting() || g_cameraGestures.RotatingLight()))
+        glfwGetCursorPos(window, &g_lastMouseX, &g_lastMouseY);
+}
+
+void window_focus_callback(GLFWwindow* window, int focused) {
+    (void)window;
+    if (focused == GLFW_FALSE)
+        EndCameraGestures(GestureEvent::FocusLost);
 }
 
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
 {
     (void)window; (void)xoffset;
     ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantCaptureMouse) {
+    if (AppMayReadPointer(io.WantCaptureMouse)) {
         if (g_cameraControlsEnabled) {
             float sensitivity = 0.5f;
             g_cameraRadius -= (float)yoffset * sensitivity;
@@ -3883,6 +3910,7 @@ static void RenderHotReloadPrompt() {
     sceneJson["timelineState"] = g_timelineState; // Uses to_json for TimelineState
     WriteTransitionObject(sceneJson["transition"], g_transitions.Global(), false);
 
+    SeedSceneTracks();
     // Serialize actual effects from g_scene
     sceneJson["effects"] = nlohmann::json::array();
     for(const auto& effect_ptr : g_scene) { // Changed variable name for clarity
@@ -3930,7 +3958,10 @@ void LoadScene(const std::string& filePath) {
     g_nodes_to_delete.clear();
     g_sceneEpoch.NoteCommitted();
     g_selectedEffect = nullptr;
+    g_selectedTimelineKey = -1;
+    g_timelineDrag.Cancel();
     g_scene.swap(candidate);
+    SeedSceneTracks();
 
     if (parsed.document.hasTimeline)
         g_timelineState = parsed.document.timeline;

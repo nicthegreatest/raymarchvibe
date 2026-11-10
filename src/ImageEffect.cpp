@@ -1,4 +1,5 @@
 #include "ImageEffect.h"
+#include "TimelineModel.h"
 #include "imgui.h"
 #include "ImGuiFileDialog.h"
 #include "stb_image.h"
@@ -118,6 +119,7 @@ nlohmann::json ImageEffect::Serialize() const {
     j["name"] = this->name;
     j["startTime"] = this->startTime;
     j["endTime"] = this->endTime;
+    WriteStoredTrack(j, track);
     j["type"] = "ImageEffect";
     j["imagePath"] = m_imagePath;
     WriteTransitionIn(j, transitionIn);
@@ -128,6 +130,7 @@ void ImageEffect::Deserialize(const nlohmann::json& j) {
     if (j.contains("name")) name = j["name"].get<std::string>();
     if (j.contains("startTime")) startTime = j["startTime"].get<float>();
     if (j.contains("endTime")) endTime = j["endTime"].get<float>();
+    track = ReadStoredTrack(j);
 
     ReadTransitionIn(j, transitionIn);
     if (j.contains("imagePath")) {

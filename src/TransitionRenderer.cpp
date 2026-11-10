@@ -1,6 +1,7 @@
 #include "TransitionRenderer.h"
 
 #include "Effect.h"
+#include "PopupTarget.h"
 #include "Renderer.h"
 
 #include "imgui.h"
@@ -496,12 +497,13 @@ void TransitionRenderer::RenderSettingsUI(Effect* selectedNode) {
     ScanTypes();
 
     ImGui::TextWrapped("Blends the previous node's picture into the one you select. Cut is instant. This does not use pins or links. Shift+click a node to cut.");
-    DrawSettingFields("global", m_global.type, m_global.duration, m_global.easing, m_types);
+    DrawSettingFields(GlobalTransitionScope(), m_global.type, m_global.duration, m_global.easing, m_types);
 
     if (selectedNode == nullptr) return;
 
     ImGui::Separator();
     ImGui::TextUnformatted("Transition In");
+    ImGui::PushID(TransitionOverrideScope(selectedNode->id).c_str());
     TransitionSettings& nodeSettings = selectedNode->transitionIn;
     bool overrideOn = nodeSettings.overrideGlobal;
     if (ImGui::Checkbox("Override global", &overrideOn)) {
@@ -517,6 +519,7 @@ void TransitionRenderer::RenderSettingsUI(Effect* selectedNode) {
         ImGui::SetTooltip("Used when this node becomes the selection. A later playlist mode will use the same settings.");
     }
     if (!nodeSettings.overrideGlobal) ImGui::BeginDisabled();
-    DrawSettingFields("node", nodeSettings.type, nodeSettings.duration, nodeSettings.easing, m_types);
+    DrawSettingFields("fields", nodeSettings.type, nodeSettings.duration, nodeSettings.easing, m_types);
     if (!nodeSettings.overrideGlobal) ImGui::EndDisabled();
+    ImGui::PopID();
 }

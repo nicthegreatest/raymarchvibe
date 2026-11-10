@@ -46,6 +46,8 @@ struct ShaderToyUniformControl {
     std::vector<glm::vec3> generatedPalette;
     bool gradientMode = false;
     std::vector<glm::vec3> gradientColors;
+    // Bumps when the palette is rebuilt or gradient mode changes, so an open popup can tell. 
+    uint64_t paletteRevision = 1;
 
     ShaderToyUniformControl(const std::string& n, const std::string& type_str, const std::string& default_val_str, const json& meta);
 };

@@ -346,6 +346,9 @@ endif()
 
 add_executable(RaymarchVibe
   src/main.cpp
+  src/InputOwnership.cpp
+  src/TimelineModel.cpp
+  src/PopupTarget.cpp
   src/ShaderEffect.cpp
   src/ShaderParser.cpp
   src/ColorPaletteGenerator.cpp
@@ -451,7 +454,13 @@ add_executable(RaymarchVibeTests
   tests/test_editor.cpp
   tests/test_shadertoy.cpp
   tests/test_recording_session.cpp
+  tests/test_input_ownership.cpp
+  tests/test_timeline_model.cpp
+  tests/test_popup_target.cpp
   tests/output_node_ui_stub.cpp
+  src/InputOwnership.cpp
+  src/TimelineModel.cpp
+  src/PopupTarget.cpp
   src/Utils.cpp
   src/GraphAlgo.cpp
   src/EffectGraph.cpp

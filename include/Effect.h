@@ -56,6 +56,8 @@ public:
     std::string name = "Untitled Effect";
     float startTime = 0.0f;
     float endTime = 10.0f;
+    // -1 until seeded once from the node's place in the scene (index % 4). It then stays put.
+    int track = -1;
     // Blend used when this node becomes the selected picture. overrideGlobal false uses the global settings.
     // Not a pin and not a link.
     TransitionSettings transitionIn;

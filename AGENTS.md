@@ -50,7 +50,7 @@ See `README.md` for packages and steps (CMake, `FetchContent` deps, FFmpeg built
 - **ImGui `.ini` saving is disabled** (`io.IniFilename = nullptr` in `main.cpp`) so saved widget state cannot override shader defaults; the `.frag` is the single source of truth for default values. Window layout is therefore not persisted. Do not re-enable it without a design that separates user tweaks from shader defaults.
 - **Live recompile is safe:** `ShaderEffect::ApplyShaderCode` links into a fresh program and swaps only on success; errors go to `m_compileErrorLog` (Console + editor markers) and the last good shader keeps rendering.
 - **Uniforms are uploaded only if declared**; `u_speed` and `u_objectColor` are read by the app itself (SHADERS.md 4.4).
-- **Recording:** the microphone callback must not allocate or block; recording start/overwrite/F1 share `beginRecording()` / `requestStartRecording()` in `main.cpp`. Full behaviour: "VideoRecorder reference" below.
+- **Recording:** the microphone callback must not allocate or block; recording start, overwrite, and F1 share `beginRecording()` / `requestStartRecording()` in `main.cpp`. F1 does that only when no text field has keyboard focus. Full behaviour: "VideoRecorder reference" below.
 - **Adding a shader to the Add Node menu** is a C++ change: only on explicit request (steps in `SHADER_WORKFLOW.md`, "Delivering a shader").
 
 ## Rules for agents

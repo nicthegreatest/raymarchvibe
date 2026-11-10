@@ -12,20 +12,24 @@
 #define FLT_MAX __FLT_MAX__
 #endif
 
+#include "TimelineModel.h"
+
 namespace ImGui {
 
-// Struct to hold information about a timeline event
+// Struct to hold information about a timeline event.
+// key is the node's id. Body, left, and right widget ids are built from that key.
 struct TimelineItem {
+    int key = -1;
     std::string name;
-    float* startTime;
-    float* endTime;
-    int* track; // Pointer to an integer for the track index
+    float* startTime = nullptr;
+    float* endTime = nullptr;
+    int* track = nullptr; // Pointer to the node's track. Seeded once, then left alone.
 };
 
-// Main function to draw the timeline
-// Returns true if an item was selected this frame. The selected_item_index will be updated.
+// Main function to draw the timeline.
+// Returns true if an item was selected this frame. selected_key is the node's id, or -1.
 inline bool SimpleTimeline(const char* label, std::vector<TimelineItem>& items, float* current_time,
-                           int* selected_item_index, int num_tracks,
+                           int* selected_key, TimelineDrag* drag, uint64_t scene_epoch, int num_tracks,
                            float sequence_total_start_time_seconds, float sequence_total_end_time_seconds,
                            float& horizontal_scroll_seconds, float& zoom_factor)
 {
@@ -58,7 +62,12 @@ inline bool SimpleTimeline(const char* label, std::vector<TimelineItem>& items, 
 
     zoom_factor = ImMax(0.01f, zoom_factor);
     const float overall_sequence_duration = sequence_total_end_time_seconds - sequence_total_start_time_seconds;
-    if (overall_sequence_duration <= 0.00001f) { PopID(); return false; }
+    if (overall_sequence_duration <= 0.00001f) {
+        if (drag && drag->active)
+            drag->Cancel();
+        PopID();
+        return false;
+    }
 
     const float pixels_per_second = (actual_canvas_width / overall_sequence_duration) * zoom_factor;
     const float visible_duration_on_ruler = actual_canvas_width / pixels_per_second;
@@ -188,6 +197,28 @@ inline bool SimpleTimeline(const char* label, std::vector<TimelineItem>& items, 
     }
 
 
+    if (selected_key) {
+        std::vector<int> live_keys;
+        live_keys.reserve(items.size());
+        for (const TimelineItem& item : items)
+            live_keys.push_back(item.key);
+        *selected_key = ResolveTimelineSelection(*selected_key, live_keys.data(), static_cast<int>(live_keys.size()));
+    }
+
+    if (drag) {
+        std::vector<TimelineClipSlot> slots;
+        slots.reserve(items.size());
+        for (TimelineItem& item : items) {
+            if (!item.startTime || !item.endTime)
+                continue;
+            slots.push_back({item.key, item.startTime, item.endTime});
+        }
+        const DragStepResult step = AdvanceTimelineDrag(*drag, slots, io.MousePos.x, io.MouseDown[0], pixels_per_second,
+                                                        scene_epoch, sequence_total_start_time_seconds, sequence_total_end_time_seconds);
+        if (step.step == DragStep::Released || step.step == DragStep::Cancelled)
+            ClearActiveID();
+    }
+
     for (int i = 0; i < (int)items.size(); ++i) {
         TimelineItem& item = items[i];
         if (!item.startTime || !item.endTime || !item.track) continue;
@@ -210,7 +241,7 @@ inline bool SimpleTimeline(const char* label, std::vector<TimelineItem>& items, 
         const float item_y_on_canvas = canvas_pos.y + timeline_ruler_height + (*item.track) * track_height;
         const ImRect item_visual_bb(ImVec2(item_visual_start_x, item_y_on_canvas), ImVec2(item_visual_end_x, item_y_on_canvas + track_height - 2));
 
-        const bool is_selected = (selected_item_index && *selected_item_index == i);
+        const bool is_selected = (selected_key && *selected_key == item.key);
         const ImU32 item_color = is_selected ? 0xFFFFAA77 : 0xFFFF7755;
 
         window->DrawList->AddRectFilled(item_visual_bb.Min, item_visual_bb.Max, item_color, 2.0f);
@@ -229,7 +260,6 @@ inline bool SimpleTimeline(const char* label, std::vector<TimelineItem>& items, 
 
         // Interaction logic for dragging body and edges
         const float edge_handle_width_px = ImMax(8.0f, pixels_per_second * 0.1f); // Make handles at least 8px or 0.1s wide in screen space
-        const float min_item_duration_seconds = 0.1f; // Minimum duration an item can be resized to
 
         // Define interaction bounding boxes for edges and body
         // Note: item_visual_bb is already clamped to canvas
@@ -243,9 +273,11 @@ inline bool SimpleTimeline(const char* label, std::vector<TimelineItem>& items, 
         }
 
 
-        const ImGuiID item_id_body = window->GetID((void*)&items[i]);
-        const ImGuiID item_id_left_edge = window->GetID((void*)((char*)&items[i] + sizeof(TimelineItem) * 1)); // Offset ID
-        const ImGuiID item_id_right_edge = window->GetID((void*)((char*)&items[i] + sizeof(TimelineItem) * 2)); // Further offset ID
+        PushID(item.key);
+        const ImGuiID item_id_body = window->GetID(TimelineRoleName(TimelineRole::Body));
+        const ImGuiID item_id_left_edge = window->GetID(TimelineRoleName(TimelineRole::Left));
+        const ImGuiID item_id_right_edge = window->GetID(TimelineRoleName(TimelineRole::Right));
+        PopID();
 
         bool mouse_over_left_edge = IsMouseHoveringRect(left_edge_bb.Min, left_edge_bb.Max) && (item_visual_bb.GetWidth() > edge_handle_width_px * 1.5f); // Only active if item is large enough
         bool mouse_over_right_edge = IsMouseHoveringRect(right_edge_bb.Min, right_edge_bb.Max) && (item_visual_bb.GetWidth() > edge_handle_width_px * 1.5f);
@@ -257,54 +289,27 @@ inline bool SimpleTimeline(const char* label, std::vector<TimelineItem>& items, 
             // No specific cursor for body drag, but could set to Hand if desired
         }
 
-        if (IsMouseClicked(0)) {
+        if (IsMouseClicked(0) && drag) {
+            TimelineRole role = TimelineRole::Body;
+            ImGuiID part_id = 0;
+            bool hit = false;
             if (mouse_over_left_edge) {
-                SetActiveID(item_id_left_edge, window);
-                if (selected_item_index) { *selected_item_index = i; item_selected_this_frame = true; FocusWindow(window); }
+                role = TimelineRole::Left;
+                part_id = item_id_left_edge;
+                hit = true;
             } else if (mouse_over_right_edge) {
-                SetActiveID(item_id_right_edge, window);
-                if (selected_item_index) { *selected_item_index = i; item_selected_this_frame = true; FocusWindow(window); }
-            } else if (mouse_over_body && IsMouseHoveringRect(item_visual_bb.Min, item_visual_bb.Max)) { // Ensure click was on the item
-                SetActiveID(item_id_body, window);
-                if (selected_item_index) { *selected_item_index = i; item_selected_this_frame = true; FocusWindow(window); }
+                role = TimelineRole::Right;
+                part_id = item_id_right_edge;
+                hit = true;
+            } else if (mouse_over_body && IsMouseHoveringRect(item_visual_bb.Min, item_visual_bb.Max)) {
+                role = TimelineRole::Body;
+                part_id = item_id_body;
+                hit = true;
             }
-        }
-
-        ImGuiID current_active_id = GetActiveID();
-        if (io.MouseDown[0] && current_active_id != 0) {
-            if (pixels_per_second > 0.00001f) { // Check for valid pixels_per_second
-                float delta_seconds = io.MouseDelta.x / pixels_per_second;
-                if (delta_seconds != 0.0f) {
-                    if (current_active_id == item_id_body) {
-                        *item.startTime += delta_seconds;
-                        *item.endTime += delta_seconds;
-                    } else if (current_active_id == item_id_left_edge) {
-                        float new_start_time = *item.startTime + delta_seconds;
-                        if (new_start_time < (*item.endTime - min_item_duration_seconds)) {
-                            *item.startTime = new_start_time;
-                        } else { // Snap to maintain min duration
-                            *item.startTime = *item.endTime - min_item_duration_seconds;
-                        }
-                    } else if (current_active_id == item_id_right_edge) {
-                        float new_end_time = *item.endTime + delta_seconds;
-                        if (new_end_time > (*item.startTime + min_item_duration_seconds)) {
-                            *item.endTime = new_end_time;
-                        } else { // Snap to maintain min duration
-                            *item.endTime = *item.startTime + min_item_duration_seconds;
-                        }
-                    }
-                     // Clamp item times to overall sequence bounds after modification
-                    *item.startTime = ImClamp(*item.startTime, sequence_total_start_time_seconds, sequence_total_end_time_seconds - min_item_duration_seconds);
-                    *item.endTime = ImClamp(*item.endTime, sequence_total_start_time_seconds + min_item_duration_seconds, sequence_total_end_time_seconds);
-                    if (*item.startTime > *item.endTime - min_item_duration_seconds) { // Final check post-clamping
-                        if (current_active_id == item_id_left_edge) *item.startTime = *item.endTime - min_item_duration_seconds;
-                        else *item.endTime = *item.startTime + min_item_duration_seconds;
-                    }
-                }
-            }
-        } else if (current_active_id != 0 && !io.MouseDown[0]) { // Mouse released
-             if (current_active_id == item_id_body || current_active_id == item_id_left_edge || current_active_id == item_id_right_edge) {
-                ClearActiveID();
+            if (hit) {
+                drag->Begin(item.key, role, *item.startTime, *item.endTime, io.MousePos.x, scene_epoch);
+                SetActiveID(part_id, window);
+                if (selected_key) { *selected_key = item.key; item_selected_this_frame = true; FocusWindow(window); }
             }
         }
     }

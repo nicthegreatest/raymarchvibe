@@ -41,6 +41,16 @@ bool CheckOptionalBool(const nlohmann::json& object, const char* key, std::strin
     return true;
 }
 
+bool CheckOptionalInteger(const nlohmann::json& object, const char* key, std::string& error) {
+    if (!object.contains(key))
+        return true;
+    if (!object[key].is_number_integer()) {
+        error = TypeError(key, "an integer");
+        return false;
+    }
+    return true;
+}
+
 bool ReadTransitionStrict(const nlohmann::json& object, TransitionSettings& settings, bool readOverride, std::string& error) {
     if (!object.is_object()) {
         error = "A transition must be a JSON object. The scene was not replaced.";
@@ -85,6 +95,8 @@ bool CheckCommonFields(const nlohmann::json& effect, std::string& error) {
     if (!CheckOptionalNumber(effect, "startTime", error))
         return false;
     if (!CheckOptionalNumber(effect, "endTime", error))
+        return false;
+    if (!CheckOptionalInteger(effect, "track", error))
         return false;
     if (!CheckOptionalBool(effect, "isShadertoyMode", error))
         return false;

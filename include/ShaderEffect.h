@@ -3,6 +3,7 @@
 #include "Effect.h"
 #include "ShaderParser.h"
 #include "ColorPaletteGenerator.h"
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -66,6 +67,9 @@ public:
     void SetChannelPendingTextureLoad(int channelIndex) { m_channelPendingTextureLoad = channelIndex; }
     int GetChannelPendingTextureLoad() const { return m_channelPendingTextureLoad; }
     void ClearChannelPendingTextureLoad() { m_channelPendingTextureLoad = -1; }
+
+    // Scene generation seen by the palette popup. A reload passes a new epoch.
+    void SetInterfaceEpoch(uint64_t epoch) { m_interfaceEpoch = epoch; }
 
     static void InitializeDummyTexture();
 
@@ -156,6 +160,7 @@ private:
     std::vector<int> m_deserialized_input_ids;
 
     int m_channelPendingTextureLoad = -1;
+    uint64_t m_interfaceEpoch = 0;
 
     static GLuint s_dummyTexture;
 };

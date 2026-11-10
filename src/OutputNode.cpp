@@ -2,6 +2,7 @@
 
 #include "GraphAlgo.h"
 #include "SceneDocument.h"
+#include "TimelineModel.h"
 
 #include <stdexcept>
 
@@ -60,6 +61,7 @@ nlohmann::json OutputNode::Serialize() const {
     j["type"] = "OutputNode";
     j["id"] = id;
     j["name"] = name;
+    WriteStoredTrack(j, track);
     if (m_inputEffect) {
         j["input_id"] = m_inputEffect->id;
     }
@@ -69,6 +71,7 @@ nlohmann::json OutputNode::Serialize() const {
 
 void OutputNode::Deserialize(const nlohmann::json& data) {
     name = data.value("name", "Scene Output");
+    track = ReadStoredTrack(data);
     if (data.contains("input_id")) {
         std::string inputError;
         if (!ReadOptionalId(data["input_id"], m_deserialized_input_id, inputError))
