@@ -161,6 +161,10 @@ RecordingSession::Decision RecordingSession::TryStart(const Request& incoming, S
     m_frozen.offline = request.offline;
     m_frozen.recordAudio = request.recordAudio;
     m_frozen.producer = ProducerFor(request);
+    m_frozen.outputPath = request.outputPath;
+    m_frozen.replaceApproved = request.replaceApproved;
+    m_frozen.approvedPath = request.approvedPath;
+    m_frozen.fps = request.fps > 0 ? request.fps : 60;
 
     // Offline file rendering parks the playback transport. A microphone take never does.
     if (request.offline && request.source == SourceKind::AudioFile) {

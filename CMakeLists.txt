@@ -384,6 +384,9 @@ add_executable(RaymarchVibe
   src/ShaderOrigin.cpp
   src/ShaderStateIO.cpp
   src/ShaderCandidate.cpp
+  src/RecordingTarget.cpp
+  src/OfflineClock.cpp
+  src/RecorderErrorState.cpp
 )
 
 target_include_directories(RaymarchVibe PRIVATE
@@ -461,6 +464,7 @@ add_executable(RaymarchVibeTests
   tests/test_timeline_model.cpp
   tests/test_popup_target.cpp
   tests/test_shader_phase4.cpp
+  tests/test_recording_phase5.cpp
   tests/output_node_ui_stub.cpp
   src/InputOwnership.cpp
   src/TimelineModel.cpp
@@ -477,6 +481,9 @@ add_executable(RaymarchVibeTests
   src/OutputNode.cpp
   src/RecordingSession.cpp
   src/AudioSystem.cpp
+  src/RecordingTarget.cpp
+  src/OfflineClock.cpp
+  src/RecorderErrorState.cpp
 )
 
 target_include_directories(RaymarchVibeTests PRIVATE
@@ -502,6 +509,41 @@ endif()
 if(RAYMARCHVIBE_TEST_SANITIZERS)
   target_compile_options(RaymarchVibeTests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
   target_link_options(RaymarchVibeTests PRIVATE -fsanitize=address,undefined)
+endif()
+
+# Opt-in encoder smoke check. Not part of RaymarchVibeTests and not built by default.
+# Links the FFmpeg static libraries already installed in this build tree. It does not
+# build FFmpeg, and it does not open a window.
+set(RAYMARCHVIBE_PREBUILT_AVFORMAT "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libavformat.a")
+if(EXISTS "${RAYMARCHVIBE_PREBUILT_AVFORMAT}")
+  add_executable(RecordingEncoderSmoke EXCLUDE_FROM_ALL
+    tools/recording_encoder_smoke.cpp
+    src/VideoRecorder.cpp
+    src/RecordingSession.cpp
+    src/RecordingTarget.cpp
+    src/OfflineClock.cpp
+    src/RecorderErrorState.cpp
+  )
+  target_include_directories(RecordingEncoderSmoke PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/include
+  )
+  target_compile_definitions(RecordingEncoderSmoke PRIVATE GLFW_INCLUDE_NONE)
+  target_link_libraries(RecordingEncoderSmoke PRIVATE
+    glad_lib
+    glfw
+    Threads::Threads
+    ${CMAKE_DL_LIBS}
+    m
+    ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libavformat.a
+    ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libavcodec.a
+    ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libswscale.a
+    ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libswresample.a
+    ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libavutil.a
+    x264
+    z
+  )
 endif()
 
 enable_testing()

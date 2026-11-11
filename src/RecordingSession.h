@@ -60,6 +60,11 @@ public:
         int channels = 0;
         uint64_t fileGeneration = 0;
         uint64_t deviceGeneration = 0;
+        // Captured when the take is asked for. The live filename box can change afterwards.
+        std::string outputPath;
+        bool replaceApproved = false;
+        std::string approvedPath;
+        int fps = 60;
     };
 
     struct Decision {
@@ -79,6 +84,10 @@ public:
         bool offline = false;
         bool recordAudio = false;
         ProducerKind producer = ProducerKind::None;
+        std::string outputPath;
+        bool replaceApproved = false;
+        std::string approvedPath;
+        int fps = 60;
     };
 
     struct TransportState {

@@ -521,6 +521,15 @@ void AudioSystem::SetPlaybackProgress(float progress) {
     m_playbackCursorFrames.store(cursor, std::memory_order_relaxed);
 }
 
+void AudioSystem::SeekToPcmFrame(ma_uint64 frameIndex) {
+    if (!audioFileLoaded.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> decoderLock(m_decoderMutex);
+    ma_decoder_seek_to_pcm_frame(&m_decoder, frameIndex);
+    ma_uint64 cursor = 0;
+    ma_decoder_get_cursor_in_pcm_frames(&m_decoder, &cursor);
+    m_playbackCursorFrames.store(cursor, std::memory_order_relaxed);
+}
+
 void AudioSystem::Play() {
     m_isPlaying.store(true, std::memory_order_relaxed);
     m_transportState.store(TransportState::Playing, std::memory_order_relaxed);

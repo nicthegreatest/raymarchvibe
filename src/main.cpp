@@ -48,6 +48,8 @@
 #include "Bess/Config/Themes.h" // Added Themes header
 #include "VideoRecorder.h"
 #include "RecordingSession.h"
+#include "RecordingTarget.h"
+#include "OfflineClock.h"
 #include "TransitionRenderer.h"
 #include "EffectGraph.h"
 #include "EditorSession.h"
@@ -201,13 +203,15 @@ static bool g_offlineRendering = false;
 static float g_offlineTime = 0.0f;
 static int g_videoQuality = 2; // Default to High
 static int g_audioBitrate = 1; // Default to 192k
-static char g_recordingFilename[128] = "output.mp4";
+static RecordingTarget::OverwritePrompt g_recordingName{"output.mp4"};
 static int g_recordingFormat = 0;
 static const char* g_recordingFormats[] = { "mp4", "mov" };
 static bool g_recordAudio = true;
 static RecordingSession g_recordingSession;
 static std::string g_recordingError;
-static bool g_recordingOverwritePending = false;
+static OfflineClock g_offlineClock;
+static bool g_offlineCapturePending = false;
+static bool g_recordingStopRequested = false;
 static int64_t g_offlineAudioRemainder = 0;
 static std::vector<float> g_recordPullScratch;
 // Realtime recordings step shader time by exactly 1/60. The display may be faster.
@@ -523,19 +527,26 @@ static void ParseCommandLineArgs(int argc, char** argv) {
 
 // --- UI Window Implementations ---
 
-static void applyRecordingExtension() {
-    const char* ext = g_recordingFormats[g_recordingFormat];
-    std::string name(g_recordingFilename);
-    const auto slash = name.find_last_of("/\\");
-    const auto dot = name.find_last_of('.');
-    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
-        name.erase(dot);
-    name.push_back('.');
-    name += ext;
-    if (name.size() >= sizeof(g_recordingFilename))
-        name.resize(sizeof(g_recordingFilename) - 1);
-    std::strncpy(g_recordingFilename, name.c_str(), sizeof(g_recordingFilename) - 1);
-    g_recordingFilename[sizeof(g_recordingFilename) - 1] = '\0';
+static int RecordingFilenameResize(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        std::string* text = static_cast<std::string*>(data->UserData);
+        text->resize(static_cast<size_t>(data->BufTextLen));
+        data->Buf = text->data();
+    }
+    return 0;
+}
+
+static bool RecordingFilenameInput(const char* label, std::string& text) {
+    return ImGui::InputText(label, text.data(), text.capacity() + 1,
+                            ImGuiInputTextFlags_CallbackResize, RecordingFilenameResize, &text);
+}
+
+static std::filesystem::path recordingBaseDirectory() {
+    try {
+        return std::filesystem::current_path();
+    } catch (const std::exception&) {
+        return {};
+    }
 }
 
 static void reportRecordingRefusal(const char* reason) {
@@ -550,15 +561,41 @@ static void noteRecordingFailure() {
     g_consoleLog += "Recording: " + g_recordingError + "\n";
 }
 
-static void stopRecordingTake() {
-    g_videoRecorder.stop_recording();
+static void finishRecordingTake() {
+    if (!g_videoRecorder.is_recording() && !g_recordingSession.active()) {
+        g_recordingStopRequested = false;
+        g_offlineCapturePending = false;
+        return;
+    }
+    const std::string prior = g_recordingError;
+    const VideoRecorder::StopReport report = g_videoRecorder.stop_recording();
     g_audioSystem.EndRecordPull();
     g_recordingSession.Stop();
+    g_offlineCapturePending = false;
+    g_recordingStopRequested = false;
+    g_recordingClockLive = false;
+
+    std::string message = report.message;
+    if (!report.ok && message.empty())
+        message = g_videoRecorder.get_last_error();
+    if (!prior.empty()) {
+        if (message.empty())
+            message = prior;
+        else if (prior != message)
+            message = prior + " " + message;
+    }
+    if (message.empty())
+        return;
+    g_recordingError = message;
+    if (prior.empty())
+        g_consoleLog += "Recording: " + message + "\n";
+    else if (!report.message.empty() && prior.find(report.message) == std::string::npos)
+        g_consoleLog += "Recording: " + report.message + "\n";
 }
 
 static void failRecordingTake(const char* reason) {
     reportRecordingRefusal(reason != nullptr ? reason : "Recording stopped.");
-    stopRecordingTake();
+    finishRecordingTake();
 }
 
 static bool refuseRecordingChange(RecordingSession::ChangeKind kind) {
@@ -571,7 +608,7 @@ static bool refuseRecordingChange(RecordingSession::ChangeKind kind) {
 
 static void noteNextTakeSettings() {
     RecordingSession::NextTake next;
-    next.filename = g_recordingFilename;
+    next.filename = g_recordingName.text();
     next.quality = g_videoQuality;
     next.bitrate = g_audioBitrate;
     g_recordingSession.SetNextTake(next);
@@ -637,7 +674,7 @@ static bool recordingOpenEncoder(void* context, const RecordingSession::Request*
     // Any file take is pulled on the main thread. The callback must not be a second producer.
     const bool pullAudio = request->recordAudio && request->source == RecordingSession::SourceKind::AudioFile;
     const bool started = g_videoRecorder.start_recording(
-        g_recordingFilename, start->width, start->height, 60, g_recordingFormats[g_recordingFormat],
+        request->outputPath, start->width, start->height, 60, g_recordingFormats[g_recordingFormat],
         request->recordAudio,
         request->sampleRate,
         request->channels,
@@ -645,7 +682,11 @@ static bool recordingOpenEncoder(void* context, const RecordingSession::Request*
         static_cast<VideoRecorder::VideoQuality>(g_videoQuality),
         static_cast<VideoRecorder::AudioBitrate>(g_audioBitrate),
         pullAudio,
-        request->source);
+        request->source,
+        g_recordingSession.generation() + 1,
+        request->replaceApproved,
+        request->approvedPath,
+        true);
     if (!started) {
         start->failureReason = nullptr;
         return false;
@@ -654,11 +695,13 @@ static bool recordingOpenEncoder(void* context, const RecordingSession::Request*
 }
 
 static void recordingPauseAndSeek(void*) {
-    g_offlineTime = g_timelineState.currentTime_seconds;
+    // One seek, to the clock's sample. Repeating a float progress seek each tick
+    // walks the decoder off the samples that belong to the picture.
     g_audioSystem.Pause();
-    const float duration = g_audioSystem.GetPlaybackDuration();
-    if (duration > 0.0f)
-        g_audioSystem.SetPlaybackProgress(g_offlineTime / duration);
+    if (g_audioSystem.IsAudioFileLoaded() && g_offlineClock.armed() && g_offlineClock.cursorSamples() >= 0)
+        g_audioSystem.SeekToPcmFrame(static_cast<ma_uint64>(g_offlineClock.cursorSamples()));
+    if (g_offlineClock.armed())
+        g_offlineTime = static_cast<float>(g_offlineClock.cursorSeconds());
 }
 
 static void recordingAbandonFilePull(void*) {
@@ -697,6 +740,26 @@ static bool pullFrozenFileBlock(const RecordingSession::Frozen& frozen, bool rec
     return submitFrozenAudio(g_recordPullScratch.data(), span.frames, frozen);
 }
 
+// Offline ticks already sized the block on the clock. Do not ask FramesForTake again.
+static bool pullExactFileBlock(const RecordingSession::Frozen& frozen, int frames, size_t sampleCount, bool recordPull) {
+    if (frames < 0 || frozen.channels <= 0)
+        return false;
+    if (frames == 0)
+        return true;
+    if (sampleCount != static_cast<size_t>(frames) * static_cast<size_t>(frozen.channels))
+        return false;
+    if (g_recordPullScratch.size() < sampleCount)
+        g_recordPullScratch.resize(sampleCount);
+    const ma_uint64 framesRead = recordPull
+        ? g_audioSystem.ReadRecordPull(g_recordPullScratch.data(), static_cast<ma_uint32>(frames),
+                                       static_cast<ma_uint32>(frozen.sampleRate), static_cast<ma_uint32>(frozen.channels))
+        : g_audioSystem.ReadOfflineAudio(g_recordPullScratch.data(), static_cast<ma_uint32>(frames),
+                                         static_cast<ma_uint32>(frozen.sampleRate), static_cast<ma_uint32>(frozen.channels));
+    if (framesRead != static_cast<ma_uint64>(frames))
+        return false;
+    return submitFrozenAudio(g_recordPullScratch.data(), frames, frozen);
+}
+
 // The block is what this saved frame hears and what the shader reacts to.
 // If the pull decoder is gone, the take stops. The microphone is not a substitute.
 static void pullRealtimeFileAudio() {
@@ -714,11 +777,11 @@ static void pullRealtimeFileAudio() {
 }
 
 // Starts a take from the menu settings. The policy runs before any device, file, encoder, or transport work.
-static bool beginRecording() {
-    if (g_videoRecorder.is_recording() || g_recordingSession.active())
+static bool beginRecording(const std::string& absolutePath, bool replaceApproved) {
+    if (g_videoRecorder.is_recording() || g_recordingSession.active() || absolutePath.empty())
         return false;
 
-    const RecordingSession::Request request = currentRecordingRequest();
+    RecordingSession::Request request = currentRecordingRequest();
     const RecordingSession::Decision preview = RecordingSession::EvaluateStart(request);
     if (!preview.allowed) {
         reportRecordingRefusal(preview.reason);
@@ -736,6 +799,23 @@ static bool beginRecording() {
     fb_width &= ~1;
     fb_height &= ~1;
     g_offlineAudioRemainder = 0;
+    g_offlineCapturePending = false;
+    if (request.offline) {
+        std::string clockError;
+        const int rate = request.recordAudio ? request.sampleRate : 0;
+        const int channels = request.recordAudio ? request.channels : 0;
+        const double cursor = static_cast<double>(g_timelineState.currentTime_seconds);
+        if (!g_offlineClock.reset(cursor, rate, channels, OfflineClock::kStepHz, clockError)) {
+            g_recordingError = clockError;
+            g_consoleLog += "Recording: " + g_recordingError + "\n";
+            return false;
+        }
+        g_offlineTime = static_cast<float>(g_offlineClock.cursorSeconds());
+    }
+    request.outputPath = absolutePath;
+    request.replaceApproved = replaceApproved;
+    request.approvedPath = replaceApproved ? absolutePath : std::string();
+    request.fps = OfflineClock::kStepHz;
 
     RecordingStartContext start;
     start.width = fb_width;
@@ -767,7 +847,7 @@ static bool beginRecording() {
 }
 
 static void requestStartRecording() {
-    if (g_videoRecorder.is_recording() || g_recordingSession.active())
+    if (g_videoRecorder.is_recording() || g_recordingSession.active() || g_recordingStopRequested)
         return;
     const RecordingSession::Request request = currentRecordingRequest();
     const RecordingSession::Decision preview = RecordingSession::EvaluateStart(request);
@@ -775,10 +855,16 @@ static void requestStartRecording() {
         reportRecordingRefusal(preview.reason);
         return;
     }
-    if (std::filesystem::exists(g_recordingFilename))
-        g_recordingOverwritePending = true;
-    else
-        beginRecording();
+    const RecordingTarget::RealFs files;
+    const RecordingTarget::StartDecision decision = g_recordingName.request(files, recordingBaseDirectory());
+    if (decision.kind == RecordingTarget::StartKind::Refuse) {
+        g_recordingError = decision.message;
+        g_consoleLog += "Recording: " + g_recordingError + "\n";
+        return;
+    }
+    if (decision.kind == RecordingTarget::StartKind::Ask)
+        return;
+    beginRecording(decision.absolute, false);
 }
 
 // Folder last used by File > Load Shader. Empty until the dialog closes on a real directory.
@@ -878,7 +964,7 @@ void RenderMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Recording (F1)")) {
-            if (ImGui::InputText("Filename", g_recordingFilename, sizeof(g_recordingFilename)))
+            if (RecordingFilenameInput("Filename", g_recordingName.editBuffer()))
                 noteNextTakeSettings();
             ImGui::SameLine();
             if (ImGui::Button("Browse")) {
@@ -891,8 +977,7 @@ void RenderMenuBar() {
             if (ImGuiFileDialog::Instance()->Display("SaveRecordingDlgKey")) {
                 if (ImGuiFileDialog::Instance()->IsOk()) {
                     const std::string filePath = ImGuiFileDialog::Instance()->GetFilePathName();
-                    std::strncpy(g_recordingFilename, filePath.c_str(), sizeof(g_recordingFilename) - 1);
-                    g_recordingFilename[sizeof(g_recordingFilename) - 1] = '\0';
+                    g_recordingName.setText(filePath);
                     noteNextTakeSettings();
                 }
                 ImGuiFileDialog::Instance()->Close();
@@ -902,9 +987,18 @@ void RenderMenuBar() {
                 for (int i = 0; i < IM_ARRAYSIZE(g_recordingFormats); i++) {
                     const bool is_selected = (g_recordingFormat == i);
                     if (ImGui::Selectable(g_recordingFormats[i], is_selected)) {
+                        const int previous = g_recordingFormat;
                         g_recordingFormat = i;
-                        applyRecordingExtension();
-                        noteNextTakeSettings();
+                        const RecordingTarget::ExtensionResult rewritten = RecordingTarget::WithExtension(
+                            g_recordingName.text(), g_recordingFormats[i]);
+                        if (!rewritten.ok) {
+                            g_recordingFormat = previous;
+                            g_recordingError = rewritten.message;
+                            g_consoleLog += "Recording: " + g_recordingError + "\n";
+                        } else {
+                            g_recordingName.setText(rewritten.text);
+                            noteNextTakeSettings();
+                        }
                     }
                     if (is_selected) ImGui::SetItemDefaultFocus();
                 }
@@ -936,10 +1030,8 @@ void RenderMenuBar() {
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.9f, 0.3f, 0.3f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.7f, 0.2f, 0.2f, 1.0f));
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                if (ImGui::Button("Stop Recording")) {
-                    stopRecordingTake();
-                    g_recordingError.clear();
-                }
+                if (ImGui::Button("Stop Recording"))
+                    g_recordingStopRequested = true;
                 ImGui::PopStyleColor(4);
                 ImGui::SameLine();
 
@@ -950,6 +1042,8 @@ void RenderMenuBar() {
                 duration -= minutes;
                 auto seconds = std::chrono::duration_cast<std::chrono::seconds>(duration);
                 ImGui::Text("Status: Recording... %02d:%02d:%02d", (int)hours.count(), (int)minutes.count(), (int)seconds.count());
+                if (g_recordingSession.active() && !g_recordingSession.frozen().outputPath.empty())
+                    ImGui::TextWrapped("%s", g_recordingSession.frozen().outputPath.c_str());
                 if (!g_recordingError.empty())
                     ImGui::TextWrapped("%s", g_recordingError.c_str());
 
@@ -976,19 +1070,33 @@ void RenderMenuBar() {
     }
 
     // Outside the menu so F1 can open it while the menu is closed.
-    if (g_recordingOverwritePending) {
-        ImGui::OpenPopup("Overwrite File?");
-        g_recordingOverwritePending = false;
+    static bool g_overwritePopupOpened = false;
+    if (g_recordingName.asking()) {
+        if (!g_overwritePopupOpened) {
+            ImGui::OpenPopup("Overwrite File?");
+            g_overwritePopupOpened = true;
+        }
+    } else {
+        g_overwritePopupOpened = false;
     }
     if (ImGui::BeginPopupModal("Overwrite File?", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("File '%s' already exists.\nDo you want to overwrite it?", g_recordingFilename);
+        ImGui::Text("File '%s' already exists.\nDo you want to overwrite it?", g_recordingName.approvedAbsolute().c_str());
         ImGui::Separator();
         if (ImGui::Button("Overwrite", ImVec2(120, 0))) {
-            beginRecording();
+            const RecordingTarget::ConfirmDecision decision = g_recordingName.confirm(recordingBaseDirectory());
+            g_overwritePopupOpened = false;
+            if (decision.kind == RecordingTarget::ConfirmKind::Replace)
+                beginRecording(decision.absolute, true);
+            else {
+                g_recordingError = decision.message;
+                g_consoleLog += "Recording: " + g_recordingError + "\n";
+            }
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+            g_recordingName.cancel();
+            g_overwritePopupOpened = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -3340,31 +3448,38 @@ int main(int argc, char** argv) {
         deltaTime = currentFrameTime - lastFrameTime;
         lastFrameTime = currentFrameTime;
 
+        // An encoder failure from the previous frame stops the take before another block is read.
+        if (g_videoRecorder.has_terminal_error())
+            finishRecordingTake();
+
         // --- Offline Rendering Logic ---
         // The frozen take decides this, not the live Offline Rendering checkbox.
+        // Process this tick (audio for [tick, tick+1) and the picture at tick), then
+        // advance after the picture is captured. Time comes from the tick count.
         const bool offlineTake = g_videoRecorder.is_recording() && g_recordingSession.active()
             && g_recordingSession.frozen().offline;
         if (offlineTake) {
-            deltaTime = 1.0f / 60.0f; // Fixed 60 FPS time step
-            g_offlineTime += deltaTime;
-
-            // Samples are pulled only when this take records a file. The block is sized from
-            // the frozen rate and channel count. StopActiveDevice joins the callback so it
-            // cannot push alongside the main thread.
+            deltaTime = 1.0f / 60.0f; // Fixed 60 FPS time step. Offline recording does not follow another fps.
             const RecordingSession::Frozen frozen = g_recordingSession.frozen();
-            if (frozen.source == RecordingSession::SourceKind::AudioFile && g_audioSystem.IsAudioFileLoaded()) {
-                g_audioSystem.StopActiveDevice();
-
-                float duration = g_audioSystem.GetPlaybackDuration();
-                if (duration > 0.0f)
-                    g_audioSystem.SetPlaybackProgress(g_offlineTime / duration);
-
+            const OfflineClock::Interval interval = g_offlineClock.current();
+            if (!g_offlineClock.armed() || !interval.ok) {
+                failRecordingTake("The offline recording clock stopped.");
+            } else {
+                g_offlineTime = static_cast<float>(interval.pictureSeconds);
+                bool opened = true;
+                if (frozen.source == RecordingSession::SourceKind::AudioFile && g_audioSystem.IsAudioFileLoaded())
+                    g_audioSystem.StopActiveDevice();
                 if (frozen.recordAudio && frozen.producer == RecordingSession::ProducerKind::OfflineFile) {
-                    if (!pullFrozenFileBlock(frozen, false))
+                    if (!g_audioSystem.IsAudioFileLoaded()) {
+                        failRecordingTake("The offline audio file is no longer available. The take was stopped.");
+                        opened = false;
+                    } else if (!pullExactFileBlock(frozen, interval.audioFrames, interval.audioSampleCount, false)) {
                         failRecordingTake("The offline audio file no longer matches this take. The take was stopped.");
+                        opened = false;
+                    }
                 }
-            } else if (frozen.recordAudio && frozen.producer == RecordingSession::ProducerKind::OfflineFile) {
-                failRecordingTake("The offline audio file is no longer available. The take was stopped.");
+                if (opened && g_videoRecorder.is_recording())
+                    g_offlineCapturePending = true;
             }
         }
 
@@ -3376,7 +3491,7 @@ int main(int argc, char** argv) {
         const bool realtimeRecording = g_videoRecorder.is_recording() && g_recordingSession.active()
             && !g_recordingSession.frozen().offline;
         if (g_videoRecorder.is_recording() && !g_recordingSession.active())
-            g_videoRecorder.stop_recording();
+            finishRecordingTake();
         if (!g_videoRecorder.is_recording()) {
             g_audioSystem.EndRecordPull();
             if (g_recordingSession.active())
@@ -3643,10 +3758,20 @@ int main(int argc, char** argv) {
             }
         }
 
+        const bool offlineCapture = g_videoRecorder.is_recording() && g_recordingSession.active()
+            && g_recordingSession.frozen().offline && g_offlineCapturePending;
         if (g_videoRecorder.is_recording() && g_recordingSession.active()
-            && (g_recordingSession.frozen().offline || recordTick)) {
+            && (offlineCapture || (!g_recordingSession.frozen().offline && recordTick))) {
+            if (offlineCapture)
+                g_videoRecorder.set_capture_tick(g_offlineClock.current().tick);
             g_videoRecorder.add_video_frame_from_pbo(1.0f / 60.0f);
+            if (offlineCapture && g_videoRecorder.is_recording()) {
+                g_offlineClock.advance();
+                g_offlineCapturePending = false;
+            }
         }
+        if (g_recordingStopRequested || g_videoRecorder.has_terminal_error())
+            finishRecordingTake();
 
         glDisable(GL_BLEND);
         checkGLError("After Disabling Blend, Before ImGui Render");
@@ -3658,7 +3783,7 @@ int main(int argc, char** argv) {
 
     g_scene.clear();
     g_transitions.Shutdown();
-    stopRecordingTake();
+    finishRecordingTake();
     g_audioSystem.Shutdown();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
@@ -3684,12 +3809,10 @@ void processInput(GLFWwindow *window) {
     static KeyLatch f1Latch;
     if (f1Latch.Poll(glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS,
                      ShortcutAllowed(ShortcutKey::F1, textInput, false))) {
-        if (g_videoRecorder.is_recording()) {
-            stopRecordingTake();
-            g_recordingError.clear();
-        } else {
+        if (g_videoRecorder.is_recording())
+            g_recordingStopRequested = true;
+        else
             requestStartRecording();
-        }
     }
 
     static KeyLatch f2Latch;

@@ -12,6 +12,7 @@ void TestInputOwnership();
 void TestTimelineModel();
 void TestPopupTarget();
 void TestShaderPhase4();
+void TestRecordingPhase5();
 
 int main() {
     TestGraph();
@@ -24,6 +25,7 @@ int main() {
     TestTimelineModel();
     TestPopupTarget();
     TestShaderPhase4();
+    TestRecordingPhase5();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

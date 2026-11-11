@@ -15,6 +15,8 @@
 
 #include "IAudioListener.h"
 #include "RecordingSession.h"
+#include "RecorderErrorState.h"
+#include "RecordingTarget.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -72,14 +74,27 @@ public:
     VideoRecorder();
     ~VideoRecorder();
 
+    struct StopReport {
+        bool ok = false;
+        bool published = false;
+        uint64_t takeId = 0;
+        std::string message;
+    };
+
     // pull_audio: the main thread pushes one block per saved frame and the device
     // callback must not also push. Set for a realtime file pull and for offline file
     // audio, so the microphone callback cannot become a second producer. The audio PTS
-    // origin for a pull is sample 0, with the pictures. Offline mode stamps from the
-    // frame counter instead.
-    bool start_recording(const std::string& filename, int width, int height, int fps, const std::string& format, bool record_audio, int input_audio_sample_rate, int input_audio_channels, bool offline_mode = false, VideoQuality video_quality = VideoQuality::High, AudioBitrate audio_bitrate = AudioBitrate::Kbps192, bool pull_audio = false, RecordingSession::SourceKind audio_source = RecordingSession::SourceKind::Microphone);
-    void stop_recording();
+    // origin for a pull and for offline is sample 0. The picture PTS is the capture tick.
+    // replace_existing is honoured only for approved_path. gl_readback false skips the
+    // pixel buffers so a headless encoder smoke test can queue frames itself.
+    bool start_recording(const std::string& filename, int width, int height, int fps, const std::string& format, bool record_audio, int input_audio_sample_rate, int input_audio_channels, bool offline_mode = false, VideoQuality video_quality = VideoQuality::High, AudioBitrate audio_bitrate = AudioBitrate::Kbps192, bool pull_audio = false, RecordingSession::SourceKind audio_source = RecordingSession::SourceKind::Microphone, uint64_t take_id = 0, bool replace_existing = false, const std::string& approved_path = std::string(), bool gl_readback = true);
+    StopReport stop_recording();
     void add_video_frame_from_pbo(float deltaTime);
+    // One-shot. The next issued capture keeps this tick. Realtime leaves it unset.
+    void set_capture_tick(int64_t tick);
+    // No GL. Pushes one RGBA picture already stamped with its tick.
+    void queue_rgba_frame(const uint8_t* rgba, size_t bytes, int64_t tick);
+    bool has_terminal_error() const { return m_terminal.load(std::memory_order_acquire); }
     // frameCount is PCM frames. sampleCount is the number of readable floats at samples
     // and must equal frameCount * channels. A mismatch with the take's rate or channels
     // returns without reading or writing the ring.
@@ -92,9 +107,12 @@ public:
     void onAudioData(const float* samples, uint32_t frameCount, int channels, int sampleRate) override;
 
 private:
-    bool setup_encoder(const std::string& filename, const std::string& format);
+    bool setup_encoder(const std::string& filename, const std::string& format, bool replace_existing, const std::string& approved_path);
     void fail_start(const std::string& message);
     void encoding_thread_main();
+    void note_terminal(TerminalStage stage, const std::string& detail);
+    void finish_container(bool write_trailer);
+    void release_encoder();
 
     // FFmpeg components using RAII
     std::unique_ptr<AVFormatContext, AVFormatContextDeleter> format_ctx;
@@ -110,12 +128,13 @@ private:
 
     struct QueuedVideoFrame {
         std::vector<uint8_t> pixels;
+        int64_t tick = -1;
     };
 
     bool send_and_write(AVCodecContext* ctx, AVStream* stream, AVFrame* frame);
     bool receive_packets(AVCodecContext* ctx, AVStream* stream);
-    bool encode_rgba_frame(const uint8_t* rgba);
-    void encode_available_audio(bool flush);
+    bool encode_rgba_frame(const uint8_t* rgba, int64_t tick);
+    bool encode_available_audio(bool flush);
     void queue_outstanding_pbo();
     void release_pbos();
     // Writes the PTS origin, then release-stores m_firstAudioTimeSet, before any ring publish.
@@ -153,8 +172,11 @@ private:
     int64_t m_audioOriginSamples = 0;
     int64_t next_video_pts = 0;
     int64_t next_audio_pts = 0;
-    int64_t m_offlineFrameIndex = 0;
     bool m_audioPtsAnchored = false;
+    int64_t m_autoTick = 0;
+    int64_t m_explicitTick = -1;
+    bool m_hasExplicitTick = false;
+    int64_t m_unreadTick = -1;
 
     // Timing. Capture time is the realtime video clock. Offline mode does not use it.
     std::chrono::steady_clock::time_point recording_start_time;
@@ -179,6 +201,14 @@ private:
     std::mutex queue_mutex;
     std::condition_variable cv;
     std::string last_error;
+    std::string m_targetPath;
+    RecordingTarget::Partial m_partial;
+    RecorderErrorState m_errors;
+    std::atomic<bool> m_terminal{false};
+    std::atomic<bool> m_finalized{false};
+    uint64_t m_takeId = 0;
+    bool m_glReadback = true;
+    StopReport m_lastStop;
 
     std::queue<QueuedVideoFrame> video_queue;
     std::vector<float> m_audioRing;

@@ -100,6 +100,7 @@ void VideoRecorder::queue_outstanding_pbo() {
     GLubyte* ptr = static_cast<GLubyte*>(glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY));
     if (ptr) {
         QueuedVideoFrame frame;
+        frame.tick = m_unreadTick;
         frame.pixels.assign(ptr, ptr + static_cast<size_t>(frame_width) * static_cast<size_t>(frame_height) * 4);
         {
             std::lock_guard<std::mutex> lock(queue_mutex);
@@ -121,12 +122,16 @@ void VideoRecorder::add_video_frame_from_pbo(float deltaTime) {
         return;
     if (!m_offlineMode)
         frame_accumulator -= frame_duration;
-    else {
+    else
         frame_accumulator = 0.0;
-        // Offline audio stamps its origin from how many captures have been issued.
-        // The encoded picture clock is separate: one output frame per queued capture.
-        ++m_offlineFrameIndex;
-    }
+
+    if (!m_pbosAllocated || m_terminal.load(std::memory_order_acquire))
+        return;
+
+    // The tick belongs to the read that is starting now. The pixels queued below
+    // are the previous read, so they keep the tick stored with that buffer.
+    const int64_t issuedTick = m_hasExplicitTick ? m_explicitTick : m_autoTick++;
+    m_hasExplicitTick = false;
 
     const int write_pbo = pbo_index;
     glBindBuffer(GL_PIXEL_PACK_BUFFER, pbos[write_pbo]);
@@ -144,12 +149,14 @@ void VideoRecorder::add_video_frame_from_pbo(float deltaTime) {
             {
                 // Dropping a picture here shortens the video track and leaves the audio,
                 // which is kept for every tick, running on alone at the end of the file.
+                // A terminal error ends the wait so a dead encoder cannot block the GL thread.
                 std::unique_lock<std::mutex> lock(queue_mutex);
                 queue_cv.wait(lock, [this] {
-                    return video_queue.size() < MAX_QUEUE_SIZE || !recording.load();
+                    return video_queue.size() < MAX_QUEUE_SIZE || !recording.load()
+                        || m_terminal.load(std::memory_order_acquire);
                 });
-                if (recording.load()) {
-                    video_queue.push(QueuedVideoFrame{std::move(pixels)});
+                if (recording.load() && !m_terminal.load(std::memory_order_acquire)) {
+                    video_queue.push(QueuedVideoFrame{std::move(pixels), m_unreadTick});
                     queued = true;
                 }
             }
@@ -158,6 +165,7 @@ void VideoRecorder::add_video_frame_from_pbo(float deltaTime) {
         }
     }
 
+    m_unreadTick = issuedTick;
     m_unreadPbo = write_pbo;
     m_pboHasUnread = true;
     pbo_index = (write_pbo + 1) % PBO_COUNT;
@@ -226,16 +234,9 @@ void VideoRecorder::audio_ring_drain_to(std::vector<float>& dst) {
 void VideoRecorder::anchor_audio_origin() {
     if (m_firstAudioTimeSet.load(std::memory_order_relaxed))
         return;
-    if (m_offlineMode) {
-        const int out_rate = m_outputSampleRate > 0 ? m_outputSampleRate : input_audio_sample_rate;
-        const double seconds = frame_rate > 0
-            ? static_cast<double>(m_offlineFrameIndex) / static_cast<double>(frame_rate)
-            : 0.0;
-        m_audioOriginSamples = std::llround(seconds * static_cast<double>(out_rate));
-        if (m_audioOriginSamples < 0)
-            m_audioOriginSamples = 0;
-    } else if (m_pullAudio.load(std::memory_order_relaxed)) {
-        // Each block is one saved frame of audio, so the track starts with the pictures.
+    if (m_offlineMode || m_pullAudio.load(std::memory_order_relaxed)) {
+        // The output timeline starts with the first block. The file cursor was seeked
+        // once before that block was read, so sample 0 of the file is the opening sound.
         m_audioOriginSamples = 0;
     } else {
         m_firstAudioTime = std::chrono::steady_clock::now();
@@ -257,13 +258,16 @@ void VideoRecorder::add_audio_frame(const float* samples, int frameCount, int ch
     anchor_audio_origin();
     size_t remaining = static_cast<size_t>(frameCount);
     const float* ptr = samples;
-    while (remaining > 0 && recording.load()) {
+    while (remaining > 0 && recording.load() && !m_terminal.load(std::memory_order_acquire)) {
         const size_t pushed = audio_ring_push(ptr, remaining);
         if (pushed == 0) {
             std::unique_lock<std::mutex> lock(queue_mutex);
             m_audioSpaceCv.wait_for(lock, std::chrono::milliseconds(5), [this] {
-                return audio_ring_free_frames() > 0 || !recording.load();
+                return audio_ring_free_frames() > 0 || !recording.load()
+                    || m_terminal.load(std::memory_order_acquire);
             });
+            if (!recording.load() || m_terminal.load(std::memory_order_acquire))
+                return;
             continue;
         }
         ptr += pushed * static_cast<size_t>(input_audio_channels);
@@ -276,7 +280,10 @@ void VideoRecorder::onAudioData(const float* samples, uint32_t frameCount, int c
     // Increment before the accepting check so stop can wait out an in-flight copy
     // without the callback ever blocking.
     m_audioCallbackInside.fetch_add(1, std::memory_order_acq_rel);
-    if (!m_acceptingAudio.load(std::memory_order_acquire) || m_pullAudio.load(std::memory_order_relaxed)) {
+    // Atomics only. A terminal error must not take a lock or wait on the callback thread.
+    if (m_terminal.load(std::memory_order_acquire)
+        || !m_acceptingAudio.load(std::memory_order_acquire)
+        || m_pullAudio.load(std::memory_order_relaxed)) {
         m_audioCallbackInside.fetch_sub(1, std::memory_order_acq_rel);
         return;
     }
@@ -306,7 +313,7 @@ void VideoRecorder::onAudioData(const float* samples, uint32_t frameCount, int c
     m_audioCallbackInside.fetch_sub(1, std::memory_order_acq_rel);
 }
 
-bool VideoRecorder::start_recording(const std::string& filename, int width, int height, int fps, const std::string& format, bool record_audio, int input_audio_sample_rate, int input_audio_channels, bool offline_mode, VideoQuality video_quality, AudioBitrate audio_bitrate, bool pull_audio, RecordingSession::SourceKind audio_source) {
+bool VideoRecorder::start_recording(const std::string& filename, int width, int height, int fps, const std::string& format, bool record_audio, int input_audio_sample_rate, int input_audio_channels, bool offline_mode, VideoQuality video_quality, AudioBitrate audio_bitrate, bool pull_audio, RecordingSession::SourceKind audio_source, uint64_t take_id, bool replace_existing, const std::string& approved_path, bool gl_readback) {
     if (recording.load()) {
         last_error = "Already recording.";
         std::cerr << "VideoRecorder: " << last_error << std::endl;
@@ -379,10 +386,23 @@ bool VideoRecorder::start_recording(const std::string& filename, int width, int 
     this->input_audio_sample_rate = record_audio ? input_audio_sample_rate : 0;
     this->input_audio_channels = record_audio ? input_audio_channels : 0;
 
-    if (!setup_encoder(filename, format))
+    if (!setup_encoder(filename, format, replace_existing, approved_path))
         return false;
 
-    init_pbos();
+    m_targetPath = filename;
+    m_glReadback = gl_readback;
+    m_takeId = take_id;
+    m_finalized.store(false);
+    m_terminal.store(false);
+    m_errors.beginTake(take_id);
+    m_lastStop = {};
+    m_autoTick = 0;
+    m_explicitTick = -1;
+    m_hasExplicitTick = false;
+    m_unreadTick = -1;
+
+    if (m_glReadback)
+        init_pbos();
     {
         std::lock_guard<std::mutex> lock(queue_mutex);
         while (!video_queue.empty())
@@ -405,7 +425,6 @@ bool VideoRecorder::start_recording(const std::string& filename, int width, int 
     m_audioPtsAnchored = false;
     next_video_pts = 0;
     next_audio_pts = 0;
-    m_offlineFrameIndex = 0;
     m_audioOriginSamples = 0;
     if (!record_audio)
         m_outputSampleRate = 0;
@@ -417,9 +436,9 @@ bool VideoRecorder::start_recording(const std::string& filename, int width, int 
     return true;
 }
 
-void VideoRecorder::stop_recording() {
-    if (!recording.load() && !encoding_thread.joinable() && !m_pbosAllocated)
-        return;
+VideoRecorder::StopReport VideoRecorder::stop_recording() {
+    if (!recording.load() && !encoding_thread.joinable() && !m_pbosAllocated && !m_partial.live)
+        return m_lastStop;
 
     if (recording.load()) {
         if (glfwGetCurrentContext() != nullptr)
@@ -434,40 +453,148 @@ void VideoRecorder::stop_recording() {
         cv.notify_all();
         queue_cv.notify_all();
         m_audioSpaceCv.notify_all();
-        if (encoding_thread.joinable())
-            encoding_thread.join();
-        {
-            std::lock_guard<std::mutex> lock(queue_mutex);
-            while (!video_queue.empty())
-                video_queue.pop();
-        }
-        m_audioRing.clear();
-        m_audioRing.shrink_to_fit();
-        m_audioRead.store(0);
-        m_audioWrite.store(0);
-        m_pendingInput.clear();
-        m_droppedAudioFrames.store(0);
-    } else if (encoding_thread.joinable()) {
-        encoding_thread.join();
     }
+    if (encoding_thread.joinable())
+        encoding_thread.join();
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        while (!video_queue.empty())
+            video_queue.pop();
+    }
+    m_audioRing.clear();
+    m_audioRing.shrink_to_fit();
+    m_audioRead.store(0);
+    m_audioWrite.store(0);
+    m_pendingInput.clear();
+    m_droppedAudioFrames.store(0);
 
     // After the encode thread has finished reading the pull flag for the PTS origin.
     m_pullAudio.store(false, std::memory_order_relaxed);
     release_pbos();
+
+    StopReport report;
+    report.takeId = m_takeId;
+    const bool finalized = m_finalized.load() && !m_errors.failed();
+    if (finalized) {
+        if (!m_partial.live) {
+            report.ok = true;
+            report.published = true;
+            report.message = RecordingTarget::SavedMessage(m_targetPath);
+        } else {
+            const RecordingTarget::PublishResult published = RecordingTarget::Publish(m_partial);
+            report.ok = published.ok && published.published;
+            report.published = published.published;
+            report.message = published.message;
+            if (!report.ok) {
+                const RecordingTarget::DiscardResult discarded = RecordingTarget::Discard(m_partial);
+                const std::string reason = published.message.empty()
+                    ? std::string("The recording was not saved.")
+                    : published.message;
+                report.message = RecordingTarget::FailedMessage(reason, discarded);
+            }
+        }
+    } else {
+        const RecordingTarget::DiscardResult discarded = RecordingTarget::Discard(m_partial);
+        std::string reason = m_errors.reason();
+        if (reason.empty())
+            reason = "The recording stopped.";
+        report.ok = false;
+        report.published = false;
+        report.takeId = m_errors.failedTakeId() != 0 ? m_errors.failedTakeId() : m_takeId;
+        report.message = RecordingTarget::FailedMessage(reason, discarded);
+    }
+    if (report.ok)
+        last_error.clear();
+    else
+        last_error = report.message;
+    release_encoder();
+    m_lastStop = report;
+    return report;
 }
 
 void VideoRecorder::fail_start(const std::string& message) {
     recording.store(false);
     m_acceptingAudio.store(false);
     m_pullAudio.store(false, std::memory_order_relaxed);
+    m_terminal.store(false);
     cv.notify_all();
     queue_cv.notify_all();
     m_audioSpaceCv.notify_all();
+    release_encoder();
+    if (m_partial.live)
+        RecordingTarget::Discard(m_partial);
     last_error = message;
     std::cerr << "VideoRecorder: " << message << std::endl;
 }
 
-bool VideoRecorder::setup_encoder(const std::string& filename, const std::string& format) {
+void VideoRecorder::release_encoder() {
+    format_ctx.reset();
+    video_codec_ctx.reset();
+    audio_codec_ctx.reset();
+    video_frame.reset();
+    audio_frame.reset();
+    sws_ctx.reset();
+    swr_ctx.reset();
+    video_stream = nullptr;
+    audio_stream = nullptr;
+}
+
+void VideoRecorder::note_terminal(TerminalStage stage, const std::string& detail) {
+    m_errors.noteFailure(m_takeId, stage, detail);
+    m_terminal.store(true, std::memory_order_release);
+    m_acceptingAudio.store(false, std::memory_order_release);
+    cv.notify_all();
+    queue_cv.notify_all();
+    m_audioSpaceCv.notify_all();
+    std::cerr << "VideoRecorder: " << detail << std::endl;
+}
+
+void VideoRecorder::set_capture_tick(int64_t tick) {
+    m_explicitTick = tick;
+    m_hasExplicitTick = true;
+}
+
+void VideoRecorder::queue_rgba_frame(const uint8_t* rgba, size_t bytes, int64_t tick) {
+    if (rgba == nullptr || !recording.load(std::memory_order_acquire) || m_terminal.load(std::memory_order_acquire))
+        return;
+    const size_t need = static_cast<size_t>(frame_width) * static_cast<size_t>(frame_height) * 4;
+    if (bytes != need)
+        return;
+    QueuedVideoFrame frame;
+    frame.tick = tick;
+    frame.pixels.assign(rgba, rgba + bytes);
+    bool queued = false;
+    {
+        std::unique_lock<std::mutex> lock(queue_mutex);
+        queue_cv.wait(lock, [this] {
+            return video_queue.size() < MAX_QUEUE_SIZE || !recording.load()
+                || m_terminal.load(std::memory_order_acquire);
+        });
+        if (recording.load() && !m_terminal.load(std::memory_order_acquire)) {
+            video_queue.push(std::move(frame));
+            queued = true;
+        }
+    }
+    if (queued)
+        cv.notify_one();
+}
+
+void VideoRecorder::finish_container(bool write_trailer) {
+    if (write_trailer && !m_terminal.load(std::memory_order_acquire) && format_ctx) {
+        const int trailer = av_write_trailer(format_ctx.get());
+        if (trailer < 0)
+            note_terminal(TerminalStage::Trailer, "encoder trailer failed");
+    }
+    if (format_ctx && format_ctx->pb) {
+        const int closed = avio_closep(&format_ctx->pb);
+        if (closed < 0)
+            note_terminal(TerminalStage::Close, "encoder close failed");
+    }
+    if (!m_terminal.load(std::memory_order_acquire))
+        m_finalized.store(true);
+}
+
+bool VideoRecorder::setup_encoder(const std::string& filename, const std::string& format, bool replace_existing, const std::string& approved_path) {
     AVFormatContext* raw_format_ctx = nullptr;
     avformat_alloc_output_context2(&raw_format_ctx, nullptr, format.c_str(), filename.c_str());
     format_ctx.reset(raw_format_ctx);
@@ -603,7 +730,17 @@ bool VideoRecorder::setup_encoder(const std::string& filename, const std::string
     }
 
     if (!(format_ctx->oformat->flags & AVFMT_NOFILE)) {
-        if (avio_open(&format_ctx->pb, filename.c_str(), AVIO_FLAG_WRITE) < 0) {
+        // The container is named with the real path so the muxer sees .mp4 or .mov.
+        // The bytes go to an exclusively created sibling until the trailer succeeds.
+        const RecordingTarget::PartialResult created = RecordingTarget::CreatePartial(filename, replace_existing, approved_path);
+        if (!created.ok) {
+            fail_start(created.message.empty()
+                ? std::string("Could not create the unfinished recording.")
+                : created.message);
+            return false;
+        }
+        m_partial = created.partial;
+        if (avio_open(&format_ctx->pb, m_partial.partialPath.c_str(), AVIO_FLAG_WRITE) < 0) {
             fail_start("Could not open output file \"" + filename + "\".");
             return false;
         }
@@ -681,48 +818,92 @@ bool VideoRecorder::receive_packets(AVCodecContext* ctx, AVStream* stream) {
         const int ret = avcodec_receive_packet(ctx, &pkt);
         if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
             return true;
-        if (ret < 0)
+        if (ret < 0) {
+            note_terminal(TerminalStage::Receive, "encoder receive failed");
             return false;
+        }
         av_packet_rescale_ts(&pkt, ctx->time_base, stream->time_base);
         pkt.stream_index = stream->index;
-        av_interleaved_write_frame(format_ctx.get(), &pkt);
+        int write = av_interleaved_write_frame(format_ctx.get(), &pkt);
+        int writeTries = 0;
+        while (write == AVERROR(EAGAIN) && writeTries < 8) {
+            write = av_interleaved_write_frame(format_ctx.get(), &pkt);
+            ++writeTries;
+        }
+        if (write < 0) {
+            av_packet_unref(&pkt);
+            note_terminal(TerminalStage::Mux, "encoder mux failed");
+            return false;
+        }
         av_packet_unref(&pkt);
     }
 }
 
 bool VideoRecorder::send_and_write(AVCodecContext* ctx, AVStream* stream, AVFrame* frame) {
+    if (m_terminal.load(std::memory_order_acquire))
+        return false;
+    const TerminalStage stage = frame == nullptr ? TerminalStage::Flush : TerminalStage::Send;
     int ret = avcodec_send_frame(ctx, frame);
-    if (ret == AVERROR(EAGAIN)) {
+    int tries = 0;
+    while (ret == AVERROR(EAGAIN) && tries < 8) {
         if (!receive_packets(ctx, stream))
             return false;
         ret = avcodec_send_frame(ctx, frame);
+        ++tries;
     }
-    if (ret < 0)
+    if (ret == AVERROR(EAGAIN)) {
+        note_terminal(stage, frame == nullptr
+            ? "encoder flush failed: the encoder stayed busy"
+            : "encoder send failed: the encoder stayed busy");
         return false;
+    }
+    if (ret == AVERROR_EOF) {
+        if (frame != nullptr) {
+            note_terminal(TerminalStage::Send, "encoder send failed");
+            return false;
+        }
+        return receive_packets(ctx, stream);
+    }
+    if (ret < 0) {
+        note_terminal(stage, frame == nullptr ? "encoder flush failed" : "encoder send failed");
+        return false;
+    }
     return receive_packets(ctx, stream);
 }
 
-bool VideoRecorder::encode_rgba_frame(const uint8_t* rgba) {
-    if (!rgba || !video_frame || !sws_ctx)
+bool VideoRecorder::encode_rgba_frame(const uint8_t* rgba, int64_t tick) {
+    if (m_terminal.load(std::memory_order_acquire))
         return false;
+    if (!rgba || !video_frame || !sws_ctx) {
+        note_terminal(TerminalStage::Send, "encoder send failed");
+        return false;
+    }
 
     // One output frame per captured picture, at a steady 1/fps. Stamping the wall
     // clock here skips and repeats on common refresh rates (75 Hz against 60 fps
     // does it constantly) while the picture on screen stays smooth.
-    if (av_frame_make_writable(video_frame.get()) < 0)
+    if (av_frame_make_writable(video_frame.get()) < 0) {
+        note_terminal(TerminalStage::Send, "encoder send failed");
         return false;
+    }
     const int src_stride[1] = { -frame_width * 4 };
     const uint8_t* src_slices[1] = { rgba + (static_cast<size_t>(frame_height) - 1) * static_cast<size_t>(frame_width) * 4 };
-    sws_scale(sws_ctx.get(), src_slices, src_stride, 0, frame_height, video_frame->data, video_frame->linesize);
-    video_frame->pts = next_video_pts++;
-    if (!send_and_write(video_codec_ctx.get(), video_stream, video_frame.get()))
+    if (sws_scale(sws_ctx.get(), src_slices, src_stride, 0, frame_height, video_frame->data, video_frame->linesize) <= 0) {
+        note_terminal(TerminalStage::Send, "encoder send failed");
         return false;
-    return true;
+    }
+    if (tick >= 0)
+        video_frame->pts = tick;
+    else
+        video_frame->pts = next_video_pts++;
+    return send_and_write(video_codec_ctx.get(), video_stream, video_frame.get());
 }
 
-void VideoRecorder::encode_available_audio(bool flush) {
+bool VideoRecorder::encode_available_audio(bool flush) {
+    if (m_terminal.load(std::memory_order_acquire))
+        return false;
     if (!m_recordAudio.load() || !swr_ctx || !audio_frame || !audio_codec_ctx)
-        return;
+        return true;
 
     audio_ring_drain_to(m_pendingInput);
     // Overruns drop the newest callback, so the silence belongs after the samples already queued.
@@ -740,8 +921,10 @@ void VideoRecorder::encode_available_audio(bool flush) {
     const int frame_size = m_audioFrameSize;
     if (channels <= 0 || channels > 8 || bps <= 0 || frame_size <= 0 || input_audio_channels <= 0) {
         m_pendingInput.clear();
-        return;
+        note_terminal(TerminalStage::Send, "encoder send failed");
+        return false;
     }
+    bool audioOk = true;
 
     auto buffered_samples = [this, bps]() {
         if (m_planeAccum[0].size() < m_planeReadBytes)
@@ -763,15 +946,18 @@ void VideoRecorder::encode_available_audio(bool flush) {
     };
 
     auto send_ready = [&](bool allow_partial) {
-        while (true) {
+        while (audioOk) {
             const int available = buffered_samples();
             if (available <= 0)
                 return;
             if (available < frame_size && !allow_partial)
                 return;
             const int count = std::min(available, frame_size);
-            if (av_frame_make_writable(audio_frame.get()) < 0)
+            if (av_frame_make_writable(audio_frame.get()) < 0) {
+                note_terminal(TerminalStage::Send, "encoder send failed");
+                audioOk = false;
                 return;
+            }
             av_samples_set_silence(audio_frame->data, 0, frame_size, channels, audio_codec_ctx->sample_fmt);
             for (int c = 0; c < channels; ++c) {
                 std::memcpy(audio_frame->data[c],
@@ -799,7 +985,10 @@ void VideoRecorder::encode_available_audio(bool flush) {
             }
             audio_frame->pts = next_audio_pts;
             next_audio_pts += count;
-            send_and_write(audio_codec_ctx.get(), audio_stream, audio_frame.get());
+            if (!send_and_write(audio_codec_ctx.get(), audio_stream, audio_frame.get())) {
+                audioOk = false;
+                return;
+            }
             if (count < frame_size)
                 return;
         }
@@ -815,15 +1004,21 @@ void VideoRecorder::encode_available_audio(bool flush) {
                 dst[c] = temp.data() + static_cast<size_t>(c) * static_cast<size_t>(out_cap) * static_cast<size_t>(bps);
             const uint8_t* in_data = reinterpret_cast<const uint8_t*>(m_pendingInput.data());
             const int got = swr_convert(swr_ctx.get(), dst, out_cap, &in_data, in_samples);
+            if (got < 0) {
+                note_terminal(TerminalStage::Send, "encoder send failed");
+                return false;
+            }
             if (got > 0)
                 append_output(dst, got);
         }
         m_pendingInput.clear();
     }
     send_ready(false);
+    if (!audioOk)
+        return false;
 
     if (!flush)
-        return;
+        return true;
 
     const int out_cap = std::max(swr_get_out_samples(swr_ctx.get(), 0), frame_size);
     if (out_cap > 0) {
@@ -832,20 +1027,28 @@ void VideoRecorder::encode_available_audio(bool flush) {
         for (int c = 0; c < channels; ++c)
             dst[c] = temp.data() + static_cast<size_t>(c) * static_cast<size_t>(out_cap) * static_cast<size_t>(bps);
         const int got = swr_convert(swr_ctx.get(), dst, out_cap, nullptr, 0);
+        if (got < 0) {
+            note_terminal(TerminalStage::Flush, "encoder flush failed");
+            return false;
+        }
         if (got > 0)
             append_output(dst, got);
     }
     send_ready(true);
+    return audioOk && !m_terminal.load(std::memory_order_acquire);
 }
 
 void VideoRecorder::encoding_thread_main() {
     for (;;) {
+        if (m_terminal.load(std::memory_order_acquire))
+            break;
         std::vector<QueuedVideoFrame> frames;
         bool still_recording = false;
         {
             std::unique_lock<std::mutex> lock(queue_mutex);
             cv.wait_for(lock, std::chrono::milliseconds(5), [this] {
-                return !recording.load() || !video_queue.empty() || audio_ring_used_frames() > 0;
+                return !recording.load() || !video_queue.empty() || audio_ring_used_frames() > 0
+                    || m_terminal.load(std::memory_order_acquire);
             });
             still_recording = recording.load();
             while (!video_queue.empty()) {
@@ -854,25 +1057,40 @@ void VideoRecorder::encoding_thread_main() {
                 queue_cv.notify_one();
             }
         }
+        if (m_terminal.load(std::memory_order_acquire))
+            break;
         // Drain audio before the x264 batch. A full second of pictures can take longer
         // than the ring holds, and a dropped block is written back as silence.
-        encode_available_audio(false);
+        if (!encode_available_audio(false))
+            break;
+        bool frameFailed = false;
         for (const QueuedVideoFrame& frame : frames) {
-            if (!encode_rgba_frame(frame.pixels.data()))
-                std::cerr << "VideoRecorder: failed to encode a video frame." << std::endl;
+            if (!encode_rgba_frame(frame.pixels.data(), frame.tick)) {
+                frameFailed = true;
+                break;
+            }
         }
+        if (frameFailed || m_terminal.load(std::memory_order_acquire))
+            break;
         // Stop has already waited out the audio callback before clearing `recording`,
         // so an empty ring here cannot gain samples afterwards.
         if (!still_recording && frames.empty() && audio_ring_used_frames() == 0 && m_pendingInput.empty())
             break;
     }
 
-    encode_available_audio(true);
-
-    if (video_codec_ctx)
-        send_and_write(video_codec_ctx.get(), video_stream, nullptr);
-    if (m_recordAudio.load() && audio_codec_ctx)
-        send_and_write(audio_codec_ctx.get(), audio_stream, nullptr);
-    if (format_ctx)
-        av_write_trailer(format_ctx.get());
+    const bool flush = !m_terminal.load(std::memory_order_acquire);
+    bool flushed = flush;
+    if (flushed && !encode_available_audio(true))
+        flushed = false;
+    if (flushed && video_codec_ctx) {
+        if (!send_and_write(video_codec_ctx.get(), video_stream, nullptr))
+            flushed = false;
+    }
+    if (flushed && m_recordAudio.load() && audio_codec_ctx) {
+        if (!send_and_write(audio_codec_ctx.get(), audio_stream, nullptr))
+            flushed = false;
+    }
+    // A failed encode skips the trailer. The file is still closed so the descriptor
+    // is not left open. The first error stays the one that is reported.
+    finish_container(flushed && !m_terminal.load(std::memory_order_acquire));
 }

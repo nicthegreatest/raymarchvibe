@@ -162,6 +162,9 @@ public:
     void SetAudioFilePath(const char* filePath);
     void SetAmplitudeScale(float scale);
     void SetPlaybackProgress(float progress);
+    // One seek to an exact PCM frame. Same decoder lock as SetPlaybackProgress.
+    // The recording clock uses this once at the start of an offline take.
+    void SeekToPcmFrame(ma_uint64 frameIndex);
     void Play();
     void Pause();
     void Stop();
