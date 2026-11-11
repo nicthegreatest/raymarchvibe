@@ -1,5 +1,6 @@
 #include "ShadertoyIntegration.h"
 
+#include "ShaderOrigin.h"
 #include "ShadertoyLog.h"
 
 #include <iostream> // For std::cerr (debugging/logging)
@@ -12,7 +13,7 @@
 #include <nlohmann/json.hpp> // Make sure this is accessible
 using json = nlohmann::json;
 
-std::string ShadertoyIntegration::FetchCode(const std::string& shaderId, const std::string& apiKey, std::string& errorMsg) {
+std::string ShadertoyIntegration::FetchCode(const std::string& shaderId, const std::string& apiKey, std::string& errorMsg, std::string* passName) {
     errorMsg.clear();
     std::string shaderCode;
 
@@ -53,17 +54,17 @@ std::string ShadertoyIntegration::FetchCode(const std::string& shaderId, const s
                 if (j.contains("Error")) { // Check for API error response first
                      errorMsg = RedactSecret("Shadertoy API Error: " + j["Error"].get<std::string>(), apiKey);
                      std::cerr << errorMsg << std::endl;
-                } else if (j.contains("Shader") && j["Shader"].is_object() &&
-                    j["Shader"].contains("renderpass") && j["Shader"]["renderpass"].is_array() &&
-                    !j["Shader"]["renderpass"].empty() &&
-                    j["Shader"]["renderpass"][0].is_object() &&
-                    j["Shader"]["renderpass"][0].contains("code") &&
-                    j["Shader"]["renderpass"][0]["code"].is_string()) {
-                    shaderCode = j["Shader"]["renderpass"][0]["code"].get<std::string>();
-                    errorMsg = ShadertoySuccessMessage(shaderId);
                 } else {
-                    errorMsg = ShadertoyUnexpectedBody(shaderId, res->body, apiKey);
-                    std::cerr << errorMsg << std::endl;
+                    const ShadertoyImagePass pass = ReadShadertoyImagePass(j);
+                    if (pass.ok) {
+                        shaderCode = pass.code;
+                        if (passName != nullptr)
+                            *passName = pass.passName;
+                        errorMsg = ShadertoySuccessMessage(shaderId);
+                    } else {
+                        errorMsg = ShadertoyUnexpectedBody(shaderId, res->body, apiKey);
+                        std::cerr << errorMsg << std::endl;
+                    }
                 }
             } else {
                 errorMsg = ShadertoyHttpError(shaderId, res->status, res->body, apiKey);

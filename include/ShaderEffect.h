@@ -2,6 +2,7 @@
 
 #include "Effect.h"
 #include "ShaderParser.h"
+#include "ShaderStateIO.h"
 #include "ColorPaletteGenerator.h"
 #include <cstdint>
 #include <string>
@@ -50,6 +51,16 @@ public:
     const std::string& GetCompileErrorLog() const { return m_compileErrorLog; }
     void SetSourceFilePath(const std::string& path);
     const std::string& GetSourceFilePath() const;
+    void SetRemoteOrigin(const std::string& shadertoyId, const std::string& passName);
+    const ShaderOrigin& GetOrigin() const { return m_origin; }
+    // Text that failed to compile. Empty after a successful apply.
+    const std::string& UnappliedDraft() const { return m_unappliedDraft; }
+    bool LastApplyCommitted() const { return m_lastApplyCommitted; }
+    const std::string& LoadNotice() const { return m_loadNotice; }
+
+    // Successful shrinks ask this to unlink pins 1..n through the graph. Pin, not whole-node.
+    using ShaderPinUnlinkFn = void (*)(int nodeId, int pin);
+    static void SetShaderPinUnlink(ShaderPinUnlinkFn unlink);
 
     nlohmann::json Serialize() const override;
     void Deserialize(const nlohmann::json& data) override;
@@ -74,10 +85,13 @@ public:
     static void InitializeDummyTexture();
 
 private:
-    void CompileAndLinkShader();
     void RememberSourceStamp();
     void FetchUniformLocations();
     void ParseShaderControls();
+    // `carry` is applied after the source is parsed. Null keeps source defaults (Apply, F5, Reset).
+    void ApplyTransactional(const std::string& newShaderCode, const std::vector<ShaderControlState>* carry);
+    void OverlayCarriedControls(const std::vector<ShaderControlState>& carried);
+    std::vector<ShaderControlState> ExportControls() const;
     std::string LoadShaderSourceFile(const std::string& filePath, std::string& errorMsg);
     void RenderNativeParamsUI();
     void RenderShadertoyParamsUI();
@@ -159,8 +173,21 @@ private:
     nlohmann::json m_deserialized_controls;
     std::vector<int> m_deserialized_input_ids;
 
+    ShaderOrigin m_origin;
+    std::string m_snapshotSource;
+    std::string m_inlineSource;
+    std::string m_pendingText;
+    std::string m_unappliedDraft;
+    std::string m_loadNotice;
+    std::vector<ShaderControlState> m_carryAfterParse;
+    bool m_hasSnapshot = false;
+    bool m_hasPendingText = false;
+    bool m_hasAppliedSource = false;
+    bool m_lastApplyCommitted = false;
+
     int m_channelPendingTextureLoad = -1;
     uint64_t m_interfaceEpoch = 0;
 
     static GLuint s_dummyTexture;
+    static ShaderPinUnlinkFn s_pinUnlink;
 };

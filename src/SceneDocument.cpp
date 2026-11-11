@@ -1,6 +1,7 @@
 #include "SceneDocument.h"
 
 #include "GraphAlgo.h"
+#include "ShaderStateIO.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -108,6 +109,8 @@ bool CheckCommonFields(const nlohmann::json& effect, std::string& error) {
         error = TypeError("control_values", "an object");
         return false;
     }
+    if (!ValidateOptionalShaderFields(effect, error))
+        return false;
     return true;
 }
 

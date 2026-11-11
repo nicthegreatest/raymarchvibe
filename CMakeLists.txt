@@ -381,6 +381,9 @@ add_executable(RaymarchVibe
   src/SceneDocument.cpp
   src/SceneMaterialize.cpp
   src/ShadertoyLog.cpp
+  src/ShaderOrigin.cpp
+  src/ShaderStateIO.cpp
+  src/ShaderCandidate.cpp
 )
 
 target_include_directories(RaymarchVibe PRIVATE
@@ -457,6 +460,7 @@ add_executable(RaymarchVibeTests
   tests/test_input_ownership.cpp
   tests/test_timeline_model.cpp
   tests/test_popup_target.cpp
+  tests/test_shader_phase4.cpp
   tests/output_node_ui_stub.cpp
   src/InputOwnership.cpp
   src/TimelineModel.cpp
@@ -465,6 +469,9 @@ add_executable(RaymarchVibeTests
   src/GraphAlgo.cpp
   src/EffectGraph.cpp
   src/SceneDocument.cpp
+  src/ShaderOrigin.cpp
+  src/ShaderStateIO.cpp
+  src/ShaderCandidate.cpp
   src/EditorSession.cpp
   src/ShadertoyLog.cpp
   src/OutputNode.cpp

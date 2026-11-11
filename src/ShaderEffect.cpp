@@ -4,6 +4,7 @@
 #include "PopupTarget.h"
 #include "Renderer.h"
 #include "SceneDocument.h"
+#include "ShaderCandidate.h"
 #include "TimelineModel.h"
 #include "imgui.h"
 #include "ImGuiFileDialog.h"
@@ -19,6 +20,27 @@
 
 // Define the static member
 GLuint ShaderEffect::s_dummyTexture = 0;
+ShaderEffect::ShaderPinUnlinkFn ShaderEffect::s_pinUnlink = nullptr;
+
+namespace {
+
+std::vector<std::array<float, 3>> ColorsFromGlm(const std::vector<glm::vec3>& colors) {
+    std::vector<std::array<float, 3>> out;
+    out.reserve(colors.size());
+    for (const glm::vec3& color : colors)
+        out.push_back({color.x, color.y, color.z});
+    return out;
+}
+
+std::vector<glm::vec3> ColorsToGlm(const std::vector<std::array<float, 3>>& colors) {
+    std::vector<glm::vec3> out;
+    out.reserve(colors.size());
+    for (const std::array<float, 3>& color : colors)
+        out.emplace_back(color[0], color[1], color[2]);
+    return out;
+}
+
+} // namespace
 
 namespace {
 
@@ -79,6 +101,7 @@ ShaderEffect::ShaderEffect(const std::string& initialShaderPath, int initialWidt
 
     if (!initialShaderPath.empty()) {
         m_shaderFilePath = initialShaderPath;
+        m_origin = OriginFromLocator(initialShaderPath);
     }
 }
 
@@ -149,121 +172,143 @@ Effect* ShaderEffect::GetInputEffect(int pinIndex) const {
 }
 
 void ShaderEffect::EnsureInputPinCount(size_t count) {
+    // A committed standard shader stays at one pin. Growing it back to a saved
+    // four-slot list would undo a real four-to-one change.
+    if (!m_isShadertoyMode)
+        return;
     if (m_inputs.size() < count)
         m_inputs.resize(count, nullptr);
 }
 
+void ShaderEffect::SetShaderPinUnlink(ShaderPinUnlinkFn unlink) {
+    s_pinUnlink = unlink;
+}
+
 void ShaderEffect::RememberSourceStamp() {
-    std::error_code ec;
-    if (m_shaderFilePath.empty() || m_shaderFilePath == "dynamic_source" || m_shaderFilePath.rfind("shadertoy://", 0) == 0)
+    if (!HotReloadEligible(m_origin))
         return;
-    const auto stamp = std::filesystem::last_write_time(m_shaderFilePath, ec);
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(m_origin.locator, ec);
     if (!ec)
         m_lastWriteTime = stamp;
 }
 
 bool ShaderEffect::LoadShaderFromFile(const std::string& filePath) {
-    m_shaderFilePath = filePath;
     std::string loadError;
-    m_shaderSourceCode = LoadShaderSourceFile(m_shaderFilePath, loadError);
+    const std::string text = LoadShaderSourceFile(filePath, loadError);
     if (!loadError.empty()) {
         m_compileErrorLog = "File load error: " + loadError;
-        m_shaderLoaded = false;
+        m_lastApplyCommitted = false;
         return false;
     }
-    try {
-        m_lastWriteTime = std::filesystem::last_write_time(filePath);
-    } catch (const std::filesystem::filesystem_error& e) {
-        m_compileErrorLog = "Failed to get file timestamp: " + std::string(e.what());
-        // Not returning false, as the file was read successfully
+    const ShaderOrigin previousOrigin = m_origin;
+    const std::string previousPath = m_shaderFilePath;
+    SetSourceFilePath(filePath);
+    m_carryAfterParse.clear();
+    m_deserialized_controls = nlohmann::json();
+    ApplyTransactional(text, nullptr);
+    if (!m_lastApplyCommitted) {
+        m_origin = previousOrigin;
+        m_shaderFilePath = previousPath;
+        return false;
     }
-    if (m_shaderSourceCode.find("mainImage") != std::string::npos) {
-        m_isShadertoyMode = true;
-    } else {
-        m_isShadertoyMode = false;
-    }
+    std::error_code stampError;
+    const auto stamp = std::filesystem::last_write_time(filePath, stampError);
+    if (!stampError)
+        m_lastWriteTime = stamp;
     return true;
 }
 
 bool ShaderEffect::LoadShaderFromSource(const std::string& sourceCode) {
-    m_shaderFilePath = "dynamic_source";
-    m_shaderSourceCode = sourceCode;
-    if (m_shaderSourceCode.find("mainImage") != std::string::npos) {
-        m_isShadertoyMode = true;
-    } else {
-        m_isShadertoyMode = false;
-    }
+    // Refreshing or importing text must not replace a file path or a Shadertoy id.
+    m_origin = OriginAfterLoadingText(m_origin);
+    if (m_origin.kind == ShaderOriginKind::None || m_origin.locator.empty())
+        m_origin = MakeDynamicOrigin();
+    m_shaderFilePath = m_origin.locator;
+    m_pendingText = sourceCode;
+    m_hasPendingText = true;
     return true;
 }
 
 void ShaderEffect::Load() {
+    m_loadNotice.clear();
     if (m_fboWidth > 0 && m_fboHeight > 0) {
         ResizeFrameBuffer(m_fboWidth, m_fboHeight);
     }
 
-    if (m_shaderSourceCode.empty() && !m_shaderFilePath.empty()) {
-        std::string loadError;
-        m_shaderSourceCode = LoadShaderSourceFile(m_shaderFilePath, loadError);
-        if (!loadError.empty()) {
-            m_compileErrorLog = "File load error during Load(): " + loadError;
-            m_shaderLoaded = false;
-            return;
+    std::string text;
+    const std::vector<ShaderControlState>* carry = nullptr;
+    if (m_hasPendingText) {
+        text = m_pendingText;
+        m_pendingText.clear();
+        m_hasPendingText = false;
+        m_carryAfterParse.clear();
+        m_deserialized_controls = nlohmann::json();
+    } else {
+        LoadedShaderFields saved;
+        saved.ok = true;
+        saved.hasSnapshot = m_hasSnapshot;
+        saved.appliedSource = m_snapshotSource;
+        saved.inlineSource = m_inlineSource.empty() ? m_shaderSourceCode : m_inlineSource;
+        saved.locator = m_shaderFilePath;
+        saved.origin = m_origin;
+
+        std::string diskText;
+        bool diskOk = false;
+        if (HotReloadEligible(m_origin)) {
+            std::string loadError;
+            diskText = LoadShaderSourceFile(m_origin.locator, loadError);
+            diskOk = loadError.empty();
         }
+        const SnapshotPlan plan = PlanSnapshotLoad(saved, diskText, diskOk);
+        m_loadNotice = plan.notice;
+        if (plan.action == SnapshotPlan::Action::ReadLocator) {
+            if (!diskOk) {
+                std::string loadError;
+                LoadShaderSourceFile(m_shaderFilePath, loadError);
+                m_compileErrorLog = "File load error during Load(): " + loadError;
+                m_shaderLoaded = m_shaderProgram != 0;
+                m_lastApplyCommitted = false;
+                m_hasSnapshot = false;
+                m_inlineSource.clear();
+                RememberSourceStamp();
+                return;
+            }
+            text = diskText;
+        } else if (plan.action == SnapshotPlan::Action::Empty || plan.source.empty()) {
+            m_compileErrorLog = "Shader source code for " + name + " is empty. Cannot load.";
+            m_shaderLoaded = false;
+            m_lastApplyCommitted = false;
+            m_hasSnapshot = false;
+            m_inlineSource.clear();
+            RememberSourceStamp();
+            return;
+        } else {
+            text = plan.source;
+        }
+        if (!m_carryAfterParse.empty())
+            carry = &m_carryAfterParse;
     }
 
-    if (!m_shaderSourceCode.empty()) {
-        ApplyShaderCode(m_shaderSourceCode);
-    } else {
-        m_compileErrorLog = "Shader source code for " + name + " is empty. Cannot load.";
-        m_shaderLoaded = false;
-    }
+    ApplyTransactional(text, carry);
+    m_carryAfterParse.clear();
+    m_hasSnapshot = false;
+    m_inlineSource.clear();
+    m_snapshotSource.clear();
     RememberSourceStamp();
 }
 
 void ShaderEffect::ApplyShaderCode(const std::string& newShaderCode) {
-    m_shaderSourceCode = newShaderCode;
-    bool oldMode = m_isShadertoyMode;
-    if (m_shaderSourceCode.find("mainImage") != std::string::npos) {
-        m_isShadertoyMode = true;
-    } else {
-        m_isShadertoyMode = false;
-    }
-
-    if (oldMode != m_isShadertoyMode) {
-        if (m_isShadertoyMode) {
-            m_inputs.resize(4, nullptr);
-        } else {
-            m_inputs.resize(1, nullptr);
-        }
-    }
-
-    m_compileErrorLog.clear();
-    CompileAndLinkShader();
-    if (m_shaderProgram != 0) {
-        ParseShaderControls();
-        FetchUniformLocations();
-        m_shaderLoaded = true;
-        if (m_compileErrorLog.empty()) {
-             m_compileErrorLog = "Shader applied successfully.";
-        }
-    } else {
-        m_shaderLoaded = false;
-    }
+    // A successful recompile goes back to the source defaults. Saved values are a separate layer.
+    m_carryAfterParse.clear();
+    m_deserialized_controls = nlohmann::json();
+    ApplyTransactional(newShaderCode, nullptr);
 }
 
 void ShaderEffect::SetShadertoyMode(bool mode) {
-    if (m_isShadertoyMode != mode) {
-        m_isShadertoyMode = mode;
-        if (m_isShadertoyMode) {
-            m_inputs.resize(4, nullptr);
-        } else {
-            m_inputs.resize(1, nullptr);
-        }
-        if (m_shaderProgram != 0) {
-            FetchUniformLocations();
-            ParseShaderControls();
-        }
-    }
+    // Mode follows mainImage in the source at commit time. Flipping it here used to
+    // resize pins before that compile, so a failed apply dropped links the running program still used.
+    (void)mode;
 }
 
 void ShaderEffect::Update(float currentTime) {
@@ -1029,18 +1074,8 @@ static std::string InjectStandardUniforms(const std::string& source, bool isShad
     return versionLine + uniforms + sourceWithoutVersion;
 }
 
-void ShaderEffect::CompileAndLinkShader() {
-    m_compileErrorLog.clear();
-
-    std::string vsError, fsError, linkError;
-    std::string vsSource = LoadPassthroughVertexShaderSource(vsError);
-    if (vsSource.empty()) {
-        m_compileErrorLog = "Vertex Shader Load Error: " + vsError;
-        return;
-    }
-
-    std::string finalFragmentCode = m_shaderSourceCode;
-    if (m_isShadertoyMode && m_shaderSourceCode.find("void main()") == std::string::npos) {
+static std::string PrepareFragmentSource(const std::string& source, bool shadertoyMode) {
+    if (shadertoyMode && source.find("void main()") == std::string::npos) {
         const std::string shadertoy_helpers =
             "#ifndef GEMINI_SHADER_HELPERS\n"
             "#define GEMINI_SHADER_HELPERS\n"
@@ -1050,10 +1085,8 @@ void ShaderEffect::CompileAndLinkShader() {
             "vec4 texture2D(sampler2D s, vec4 uvw) { return texture(s, uvw.xy / uvw.w); }\n"
             "#endif\n\n";
 
-        std::string processedSource = std::regex_replace(m_shaderSourceCode, std::regex("\\btexture\\("), "texture2D(");
-
-        finalFragmentCode = 
-            "#version 330 core\n"
+        const std::string processedSource = std::regex_replace(source, std::regex("\\btexture\\("), "texture2D(");
+        return "#version 330 core\n"
             "out vec4 FragColor;\n"
             "uniform vec3 iResolution;\n"
             "uniform float iTime;\n"
@@ -1069,35 +1102,195 @@ void ShaderEffect::CompileAndLinkShader() {
             "\nvoid main() {\n"
             "    mainImage(FragColor, gl_FragCoord.xy);\n"
             "}\n";
-    } else {
-        finalFragmentCode = InjectStandardUniforms(m_shaderSourceCode, m_isShadertoyMode);
+    }
+    return InjectStandardUniforms(source, shadertoyMode);
+}
+
+// Builds a program and does not touch the one that is already running.
+static CompileOutput CompileCandidateProgram(const std::string& source, bool shadertoyMode) {
+    CompileOutput output;
+    std::string vsError;
+    const std::string vsSource = LoadPassthroughVertexShaderSource(vsError);
+    if (vsSource.empty()) {
+        output.log = "Vertex Shader Load Error: " + vsError;
+        return output;
     }
 
-    GLuint vertexShader = CompileShader(vsSource.c_str(), GL_VERTEX_SHADER, vsError);
+    const std::string finalFragmentCode = PrepareFragmentSource(source, shadertoyMode);
+    std::string fsError;
+    const GLuint vertexShader = CompileShader(vsSource.c_str(), GL_VERTEX_SHADER, vsError);
     if (vertexShader == 0) {
-        m_compileErrorLog = "Vertex Shader Compile Error:\n" + vsError;
-        return;
+        output.log = "Vertex Shader Compile Error:\n" + vsError;
+        return output;
     }
 
-    GLuint fragmentShader = CompileShader(finalFragmentCode.c_str(), GL_FRAGMENT_SHADER, fsError);
+    const GLuint fragmentShader = CompileShader(finalFragmentCode.c_str(), GL_FRAGMENT_SHADER, fsError);
     if (fragmentShader == 0) {
-        m_compileErrorLog = "Fragment Shader Compile Error:\n" + fsError;
+        output.log = "Fragment Shader Compile Error:\n" + fsError;
         glDeleteShader(vertexShader);
+        return output;
+    }
+
+    std::string linkError;
+    const GLuint program = CreateShaderProgram(vertexShader, fragmentShader, linkError);
+    if (program == 0) {
+        output.log = (fsError.empty() ? std::string() : ("Fragment Shader Log:\n" + fsError + "\n")) +
+                     "Shader Link Error:\n" + linkError;
+        return output;
+    }
+    output.ok = true;
+    output.programHandle = static_cast<int>(program);
+    return output;
+}
+
+std::vector<ShaderControlState> ShaderEffect::ExportControls() const {
+    std::vector<ShaderControlState> exported;
+    exported.reserve(m_shadertoyUniformControls.size());
+    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+        ShaderControlState state;
+        state.name = control.name;
+        state.type = control.glslType;
+        state.fValue = control.fValue;
+        state.iValue = control.iValue;
+        state.bValue = control.bValue;
+        state.v2[0] = control.v2Value[0];
+        state.v2[1] = control.v2Value[1];
+        state.v3[0] = control.v3Value[0];
+        state.v3[1] = control.v3Value[1];
+        state.v3[2] = control.v3Value[2];
+        state.v4[0] = control.v4Value[0];
+        state.v4[1] = control.v4Value[1];
+        state.v4[2] = control.v4Value[2];
+        state.v4[3] = control.v4Value[3];
+        state.location = -1;
+        state.isPalette = control.isPalette;
+        state.paletteMode = control.paletteMode;
+        state.harmony = control.selectedHarmonyType;
+        state.gradientMode = control.gradientMode;
+        state.generated = ColorsFromGlm(control.generatedPalette);
+        state.gradient = ColorsFromGlm(control.gradientColors);
+        exported.push_back(std::move(state));
+    }
+    return exported;
+}
+
+void ShaderEffect::OverlayCarriedControls(const std::vector<ShaderControlState>& carried) {
+    for (ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+        for (const ShaderControlState& saved : carried) {
+            if (saved.name != control.name || saved.type != control.glslType)
+                continue;
+            control.fValue = saved.fValue;
+            control.fCurrentValue = saved.fValue;
+            control.iValue = saved.iValue;
+            control.bValue = saved.bValue;
+            control.v2Value[0] = saved.v2[0];
+            control.v2Value[1] = saved.v2[1];
+            control.v3Value[0] = saved.v3[0];
+            control.v3Value[1] = saved.v3[1];
+            control.v3Value[2] = saved.v3[2];
+            control.v4Value[0] = saved.v4[0];
+            control.v4Value[1] = saved.v4[1];
+            control.v4Value[2] = saved.v4[2];
+            control.v4Value[3] = saved.v4[3];
+            control.paletteMode = saved.paletteMode;
+            control.selectedHarmonyType = saved.harmony;
+            control.gradientMode = saved.gradientMode;
+            control.generatedPalette = ColorsToGlm(saved.generated);
+            control.gradientColors = ColorsToGlm(saved.gradient);
+            break;
+        }
+    }
+}
+
+void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const std::vector<ShaderControlState>* carry) {
+    ShaderBundle live;
+    live.source = m_shaderSourceCode;
+    live.shadertoyMode = m_isShadertoyMode;
+    live.pinCount = static_cast<int>(m_inputs.size());
+    live.programHandle = static_cast<int>(m_shaderProgram);
+    live.controls = ExportControls();
+    live.inputIds.reserve(m_inputs.size());
+    for (const Effect* input : m_inputs)
+        live.inputIds.push_back(input != nullptr ? input->id : -1);
+
+    const ShaderCompileFn compile = [](const std::string& source, bool shadertoyMode) {
+        return CompileCandidateProgram(source, shadertoyMode);
+    };
+    const ShaderReleaseFn release = [](int programHandle) {
+        if (programHandle != 0)
+            glDeleteProgram(static_cast<GLuint>(programHandle));
+    };
+    const ShaderLocateFn locate = [](int programHandle, const std::string& uniformName) {
+        if (programHandle == 0)
+            return -1;
+        return static_cast<int>(glGetUniformLocation(static_cast<GLuint>(programHandle), uniformName.c_str()));
+    };
+
+    // Source defaults here. Saved and duplicated values are overlaid after ShaderParser runs,
+    // because that parser owns palette defaults, metadata, and define controls.
+    CandidateResult result = ApplyCandidate(live, newShaderCode, compile, ControlValuePolicy::SourceDefaults, release, locate);
+    if (!result.committed) {
+        m_compileErrorLog = result.errorLog;
+        m_unappliedDraft = result.draftText;
+        m_lastApplyCommitted = false;
+        m_shaderLoaded = m_shaderProgram != 0;
         return;
     }
 
-    // Compile/link into a local program and swap it in only on success, so a failed
-    // recompile keeps the last-good program instead of leaving a deleted handle in
-    // m_shaderProgram (which Render() would otherwise pass to glUseProgram).
-    GLuint newProgram = CreateShaderProgram(vertexShader, fragmentShader, linkError);
-    if (newProgram == 0) {
-        m_compileErrorLog += (fsError.empty() ? "" : ("Fragment Shader Log:\n" + fsError + "\n")) +
-                             "Shader Link Error:\n" + linkError;
-        return;
-    }
+    const std::string previousSource = m_shaderSourceCode;
+    const bool previousMode = m_isShadertoyMode;
+    const std::vector<ShaderToyUniformControl> previousControls = m_shadertoyUniformControls;
+    const std::vector<DefineControl> previousDefines = m_defineControls;
+    const std::vector<ConstVariableControl> previousConsts = m_constControls;
+    const std::vector<Effect*> previousInputs = m_inputs;
+    const GLuint previousProgram = m_shaderProgram;
+    const GLuint newProgram = static_cast<GLuint>(result.live.programHandle);
+    const nlohmann::json previousLegacy = m_deserialized_controls;
 
-    if (m_shaderProgram != 0) glDeleteProgram(m_shaderProgram);
-    m_shaderProgram = newProgram;
+    m_shaderSourceCode = result.live.source;
+    m_isShadertoyMode = result.live.shadertoyMode;
+    if (carry != nullptr)
+        m_deserialized_controls = nlohmann::json();
+
+    try {
+        for (int pin : result.pinsToDisconnect) {
+            if (s_pinUnlink != nullptr)
+                s_pinUnlink(id, pin);
+            if (pin >= 0 && static_cast<size_t>(pin) < m_inputs.size())
+                m_inputs[static_cast<size_t>(pin)] = nullptr;
+        }
+        m_inputs.resize(static_cast<size_t>(result.live.pinCount), nullptr);
+
+        ParseShaderControls();
+        if (carry != nullptr)
+            OverlayCarriedControls(*carry);
+
+        m_shaderProgram = newProgram;
+        FetchUniformLocations();
+        m_shaderLoaded = true;
+        m_unappliedDraft.clear();
+        m_hasAppliedSource = true;
+        m_lastApplyCommitted = true;
+        m_compileErrorLog = "Shader applied successfully.";
+        if (previousProgram != 0 && previousProgram != newProgram)
+            glDeleteProgram(previousProgram);
+    } catch (...) {
+        m_shaderSourceCode = previousSource;
+        m_isShadertoyMode = previousMode;
+        m_shadertoyUniformControls = previousControls;
+        m_defineControls = previousDefines;
+        m_constControls = previousConsts;
+        m_inputs = previousInputs;
+        m_shaderProgram = previousProgram;
+        m_deserialized_controls = previousLegacy;
+        if (newProgram != 0 && newProgram != previousProgram)
+            glDeleteProgram(newProgram);
+        m_compileErrorLog = "Shader apply failed while reading controls.";
+        m_unappliedDraft = result.draftText;
+        m_lastApplyCommitted = false;
+        m_shaderLoaded = m_shaderProgram != 0;
+        throw;
+    }
 }
 
 
@@ -1200,6 +1393,7 @@ void ShaderEffect::ParseShaderControls() {
             if (m_deserialized_controls.contains(control.name)) {
                 if (control.glslType == "float") {
                     control.fValue = m_deserialized_controls[control.name];
+                    control.fCurrentValue = control.fValue;
                 } else if (control.glslType == "int" || control.glslType == "bool") {
                     control.iValue = m_deserialized_controls[control.name];
                 } else if (control.glslType == "vec3") {
@@ -1217,7 +1411,17 @@ void ShaderEffect::ParseShaderControls() {
 }
 
 void ShaderEffect::SetSourceFilePath(const std::string& path) {
+    const std::string previousRemote = m_origin.remoteId;
+    const std::string previousPass = m_origin.passName;
     m_shaderFilePath = path;
+    m_origin = OriginFromLocator(path);
+    if (m_origin.kind == ShaderOriginKind::Remote && m_origin.remoteId == previousRemote)
+        m_origin.passName = previousPass;
+}
+
+void ShaderEffect::SetRemoteOrigin(const std::string& shadertoyId, const std::string& passName) {
+    m_origin = MakeRemoteOrigin(shadertoyId, passName);
+    m_shaderFilePath = m_origin.locator;
 }
 
 const std::string& ShaderEffect::GetSourceFilePath() const {
@@ -1233,12 +1437,16 @@ nlohmann::json ShaderEffect::Serialize() const {
     j["endTime"] = endTime;
     WriteStoredTrack(j, track);
     j["sourceFilePath"] = m_shaderFilePath;
+    j["shaderOrigin"] = OriginToJson(m_origin);
+    // The running source, including file-backed shaders. An unapplied editor draft is not this field.
+    if (m_hasAppliedSource)
+        j["appliedSource"] = m_shaderSourceCode;
     if (m_shaderFilePath.empty() || m_shaderFilePath == "dynamic_source" || m_shaderFilePath.rfind("shadertoy://", 0) == 0) {
         j["sourceCode"] = m_shaderSourceCode;
     }
     j["isShadertoyMode"] = m_isShadertoyMode;
 
-    // Serialize controllable uniforms
+    // Older readers still understand float, int, vec3, and bool stored as iValue.
     nlohmann::json uniform_values;
     for (const auto& control : m_shadertoyUniformControls) {
         if (control.glslType == "float") {
@@ -1248,9 +1456,9 @@ nlohmann::json ShaderEffect::Serialize() const {
         } else if (control.glslType == "vec3") {
             uniform_values[control.name] = {control.v3Value[0], control.v3Value[1], control.v3Value[2]};
         }
-        // Add other types as needed
     }
     j["control_values"] = uniform_values;
+    j["control_state"] = ControlsToJson(ExportControls());
 
     // Serialize input connections
     nlohmann::json input_ids = nlohmann::json::array();
@@ -1272,15 +1480,28 @@ void ShaderEffect::Deserialize(const nlohmann::json& data) {
     startTime = data.value("startTime", 0.0f);
     endTime = data.value("endTime", 10.0f);
     track = ReadStoredTrack(data);
-    m_shaderFilePath = data.value("sourceFilePath", "");
-    if (data.contains("sourceCode")) {
-        m_shaderSourceCode = data.at("sourceCode").get<std::string>();
-    }
-    m_isShadertoyMode = data.value("isShadertoyMode", false);
 
-    // Cache control values and input IDs for later application
-    if (data.contains("control_values")) {
-        m_deserialized_controls = data["control_values"];
+    const LoadedShaderFields fields = ReadShaderFields(data);
+    if (!fields.ok)
+        throw std::runtime_error(fields.error.empty() ? "Shader fields were not valid." : fields.error);
+
+    m_shaderFilePath = fields.locator;
+    m_origin = fields.origin;
+    if (m_origin.locator.empty())
+        m_origin.locator = m_shaderFilePath;
+    // Mode is decided when the source compiles. Setting it here resized pins before the program existed.
+    m_hasSnapshot = fields.hasSnapshot;
+    m_snapshotSource = fields.appliedSource;
+    m_inlineSource = fields.inlineSource;
+    m_shaderSourceCode.clear();
+    m_hasAppliedSource = false;
+
+    m_carryAfterParse.clear();
+    m_deserialized_controls = nlohmann::json();
+    if (fields.hasControlState) {
+        m_carryAfterParse = fields.controls;
+    } else if (fields.hasLegacyControls) {
+        m_deserialized_controls = fields.legacyControls;
     }
     if (data.contains("input_ids")) {
         std::string inputError;
@@ -1291,18 +1512,18 @@ void ShaderEffect::Deserialize(const nlohmann::json& data) {
 }
 
 void ShaderEffect::ResetParameters() {
-    // This function will now effectively re-parse the defaults from the shader source.
-    m_deserialized_controls.clear();
+    m_deserialized_controls = nlohmann::json();
+    m_carryAfterParse.clear();
     if (!m_shaderSourceCode.empty()) {
         ApplyShaderCode(m_shaderSourceCode);
     }
 }
 
 bool ShaderEffect::TryGetSourceWriteTime(std::filesystem::file_time_type& out) const {
-    if (m_shaderFilePath.empty() || m_shaderFilePath == "dynamic_source" || m_shaderFilePath.rfind("shadertoy://", 0) == 0)
+    if (!HotReloadEligible(m_origin))
         return false;
     std::error_code ec;
-    const auto stamp = std::filesystem::last_write_time(m_shaderFilePath, ec);
+    const auto stamp = std::filesystem::last_write_time(m_origin.locator, ec);
     if (ec)
         return false;
     out = stamp;
@@ -1317,54 +1538,54 @@ bool ShaderEffect::SourceFileIsNewer() const {
 }
 
 bool ShaderEffect::CheckForUpdatesAndReload() {
-    if (m_shaderFilePath.empty() || m_shaderFilePath == "dynamic_source" || m_shaderFilePath.rfind("shadertoy://", 0) == 0) {
-        return false; // Not a reloadable file
-    }
+    if (!HotReloadEligible(m_origin))
+        return false;
 
-    try {
-        auto current_write_time = std::filesystem::last_write_time(m_shaderFilePath);
-        if (current_write_time > m_lastWriteTime) {
-            m_lastWriteTime = current_write_time;
-            LoadShaderFromFile(m_shaderFilePath);
-            ApplyShaderCode(m_shaderSourceCode);
-            return true; // Reloaded
-        }
-    } catch (const std::filesystem::filesystem_error& e) {
-        // File might have been deleted or is otherwise inaccessible
-        // Log this, but don't spam
+    std::error_code ec;
+    const auto current_write_time = std::filesystem::last_write_time(m_origin.locator, ec);
+    if (ec) {
         static std::string last_error;
-        if (last_error != e.what()) {
-            std::cerr << "[Hot-Reload] Filesystem error for " << m_shaderFilePath << ": " << e.what() << std::endl;
-            last_error = e.what();
+        if (last_error != ec.message()) {
+            std::cerr << "[Hot-Reload] Filesystem error for " << m_origin.locator << ": " << ec.message() << std::endl;
+            last_error = ec.message();
         }
         return false;
     }
+    if (!(current_write_time > m_lastWriteTime))
+        return false;
 
-    return false; // No changes
+    // Advance the stamp even when the new text fails, so a broken save is not retried every second.
+    m_lastWriteTime = current_write_time;
+    std::string loadError;
+    const std::string text = LoadShaderSourceFile(m_origin.locator, loadError);
+    if (!loadError.empty()) {
+        m_compileErrorLog = "File load error: " + loadError;
+        m_unappliedDraft.clear();
+        m_lastApplyCommitted = false;
+        return true;
+    }
+    ApplyShaderCode(text);
+    return true;
 }
 
 std::unique_ptr<Effect> ShaderEffect::Clone() const {
-    // Create a new ShaderEffect with the same basic configuration
-    auto newEffect = std::make_unique<ShaderEffect>(m_shaderFilePath, m_fboWidth, m_fboHeight, m_isShadertoyMode);
+    ShaderBundle live;
+    live.source = m_shaderSourceCode;
+    live.shadertoyMode = m_isShadertoyMode;
+    live.pinCount = static_cast<int>(m_inputs.size());
+    live.controls = ExportControls();
 
-    // Copy the name
+    const ShaderClonePlan plan = PlanShaderClone(live, m_origin);
+    // Fresh id. Inputs and uniform locations are not copied; Load compiles the applied source.
+    auto newEffect = std::make_unique<ShaderEffect>("", m_fboWidth, m_fboHeight, false);
     newEffect->name = this->name + " (Copy)";
-
-    // Copy the source code if it's not file-based
-    if (m_shaderFilePath.empty() || m_shaderFilePath == "dynamic_source" || m_shaderFilePath.rfind("shadertoy://", 0) == 0) {
-        newEffect->m_shaderSourceCode = this->m_shaderSourceCode;
-    }
-
-    // Copy the parameter values by copying the control structures
-    newEffect->m_shadertoyUniformControls = this->m_shadertoyUniformControls;
-    newEffect->m_defineControls = this->m_defineControls;
-    newEffect->m_constControls = this->m_constControls;
+    newEffect->m_origin = plan.origin;
+    newEffect->m_shaderFilePath = plan.origin.locator;
+    newEffect->m_snapshotSource = plan.appliedSource;
+    newEffect->m_hasSnapshot = !plan.appliedSource.empty();
+    newEffect->m_carryAfterParse = plan.values;
     newEffect->m_colorCycleState = this->m_colorCycleState;
     newEffect->transitionIn = this->transitionIn;
-
-    // The new effect will be loaded by the main loop, which will compile the shader
-    // and create the FBO. We don't copy inputs here, the user can reconnect them.
-
     return newEffect;
 }
 

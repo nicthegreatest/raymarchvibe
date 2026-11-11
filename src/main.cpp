@@ -118,8 +118,9 @@ bool LoadShaderFromFileToEditor(const std::string& filePath, ShaderEffect* targe
     }
 
     targetEffect->SetSourceFilePath(filePath);
-    targetEffect->LoadShaderFromSource(fileContent); // Sets internal source code
-    targetEffect->Load(); // Compiles, links, fetches uniforms, parses controls
+    // Loading the text keeps the file locator. Load compiles once.
+    targetEffect->LoadShaderFromSource(fileContent);
+    targetEffect->Load();
 
     editor.SetText(fileContent);
     ClearErrorMarkers(); // Clear previous error markers
@@ -436,21 +437,28 @@ static void VLog(const std::string& msg) {
     }
 }
 
-// Attempt to resolve shader path passed via CLI. Supports a leading '/shaders/..' treated as relative to CWD.
-static std::string ResolveShaderPath(const std::string& input) {
-    if (input.empty()) return input;
-    try {
-        if (std::filesystem::exists(input)) return input;
-        if (!input.empty() && input[0] == '/') {
-            std::string alt1 = "." + input; // try relative to current working dir
-            if (std::filesystem::exists(alt1)) return alt1;
-            std::string alt2 = input.substr(1); // try stripping leading '/'
-            if (std::filesystem::exists(alt2)) return alt2;
-        }
-    } catch (const std::exception&) {
-        // ignore and fallback to original
+// CLI `-load=/shaders/...` resolves in the project shaders folder. A missing absolute path stays missing.
+static bool ResolveShaderPath(const std::string& input, std::string& resolved, std::string& error, std::string& warning) {
+    resolved.clear();
+    error.clear();
+    warning.clear();
+    LocateRequest request;
+    request.locator = input;
+    std::error_code ec;
+    request.currentFolder = std::filesystem::current_path(ec).string();
+    if (!request.currentFolder.empty())
+        request.projectShadersFolder = (std::filesystem::path(request.currentFolder) / "shaders").string();
+    const LocateResult located = ResolveShaderLocator(request, [](const std::string& path) {
+        std::error_code existsError;
+        return std::filesystem::is_regular_file(path, existsError);
+    });
+    warning = located.warning;
+    if (!located.ok) {
+        error = located.error.empty() ? "Missing shader file '" + input + "'." : located.error;
+        return false;
     }
-    return input;
+    resolved = located.path;
+    return true;
 }
 
 // Parse CLI flags like -verbose=ON and -load=PATH
@@ -486,12 +494,16 @@ static void ParseCommandLineArgs(int argc, char** argv) {
                 if (i + 1 < argc) { val = argv[++i]; }
             }
             if (!val.empty()) {
-                std::string resolved = ResolveShaderPath(val);
-                if (std::filesystem::exists(resolved)) {
+                std::string resolved;
+                std::string resolveError;
+                std::string resolveWarning;
+                if (ResolveShaderPath(val, resolved, resolveError, resolveWarning)) {
                     g_initialShaderPath = resolved;
+                    if (!resolveWarning.empty())
+                        std::cerr << resolveWarning << std::endl;
                     VLog(std::string("CLI requested shader load: ") + g_initialShaderPath);
                 } else {
-                    std::cerr << "CLI -load path not found: " << val << std::endl;
+                    std::cerr << resolveError << std::endl;
                     std::cerr << "Continuing with default shader: " << g_initialShaderPath << std::endl;
                 }
             }
@@ -1216,6 +1228,12 @@ static void EndCameraGestures(GestureEvent event) {
         ReleaseShaderMouse();
 }
 
+static std::string EditorTextForShader(const ShaderEffect& shader) {
+    if (!shader.LastApplyCommitted() && !shader.UnappliedDraft().empty())
+        return shader.UnappliedDraft();
+    return shader.GetShaderSource();
+}
+
 void RenderTimelineWindow() {
     ImGui::Begin("Timeline", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
@@ -1284,8 +1302,12 @@ void RenderTimelineWindow() {
         if (Effect* selected = FindEffectById(g_selectedTimelineKey)) {
             g_selectedEffect = selected;
             if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
-                g_editor.SetText(se->GetShaderSource());
-                ClearErrorMarkers();
+                g_editor.SetText(EditorTextForShader(*se));
+                const std::string& compileLog = se->GetCompileErrorLog();
+                if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos)
+                    g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
+                else
+                    ClearErrorMarkers();
             }
         }
     }
@@ -1366,6 +1388,10 @@ void RenderNodeEditorWindow() {
         if (rawPtr) {
             try {
                 rawPtr->Load();
+                if (auto* duplicatedShader = dynamic_cast<ShaderEffect*>(rawPtr)) {
+                    if (!duplicatedShader->LoadNotice().empty())
+                        g_consoleLog += duplicatedShader->LoadNotice() + "\n";
+                }
                 g_nodes_requiring_initial_position.insert(rawPtr->id);
                 g_new_node_initial_positions[rawPtr->id] = pendingDuplicatePos + ImVec2(50.0f, 50.0f);
             } catch (const std::exception& e) {
@@ -1606,8 +1632,9 @@ void RenderNodeEditorWindow() {
                 }
                 // If it's a ShaderEffect, update the editor text
                 if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
-                    g_editor.SetText(se->GetShaderSource());
-                    g_editorSession.BindShader(se->id, se->GetSourceFilePath(), se->GetShaderSource());
+                    const std::string shown = EditorTextForShader(*se);
+                    g_editor.SetText(shown);
+                    g_editorSession.BindShader(se->id, se->GetSourceFilePath(), shown);
                     ClearErrorMarkers(); // Clear previous errors
                     // Optionally, display compile errors if any for this shader
                     const std::string& compileLog = se->GetCompileErrorLog();
@@ -1719,15 +1746,16 @@ void RenderShadertoyWindow() {
             if (!shaderId.empty()) {
                 g_consoleLog = "Fetching Shadertoy " + shaderId + "...";
                 std::string fetchError;
+                std::string passName;
                 std::string apiKey = g_shadertoyApiKeyBuffer;
-                std::string fetchedCode = ShadertoyIntegration::FetchCode(shaderId, apiKey, fetchError);
+                std::string fetchedCode = ShadertoyIntegration::FetchCode(shaderId, apiKey, fetchError, &passName);
 
                 if (!fetchedCode.empty()) {
                     auto newEffect = std::make_unique<ShaderEffect>("", SCR_WIDTH, SCR_HEIGHT, true);
                     newEffect->name = "Shadertoy - " + shaderId;
-                    newEffect->SetSourceFilePath("shadertoy://" + shaderId);
+                    // The id and the Image pass stay on the node. This still compiles only that one pass.
+                    newEffect->SetRemoteOrigin(shaderId, passName);
                     newEffect->LoadShaderFromSource(fetchedCode);
-                    newEffect->SetShadertoyMode(true);
                     newEffect->Load();
 
                     const std::string& compileLog = newEffect->GetCompileErrorLog();
@@ -3213,6 +3241,11 @@ int main(int argc, char** argv) {
     defaultEffect->endTime = g_timelineState.totalDuration_seconds; // Default duration
     g_scene.push_back(std::move(defaultEffect));
 
+    // A successful four-to-one compile unlinks the extra pins through the same path as the properties panel.
+    ShaderEffect::SetShaderPinUnlink([](int nodeId, int pin) {
+        ApplyUnlink(UnlinkKind::Pin, g_scene, nodeId, pin);
+    });
+
     // Load all effects in the scene (just the default for now)
     for (const auto& effect_ptr : g_scene) {
         effect_ptr->Load();
@@ -3222,8 +3255,10 @@ int main(int argc, char** argv) {
     if (!g_scene.empty()) {
         g_selectedEffect = g_scene[0].get();
         if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
-            g_editor.SetText(se->GetShaderSource());
-            g_editorSession.BindShader(se->id, se->GetSourceFilePath(), se->GetShaderSource());
+            const std::string shown = (!se->LastApplyCommitted() && !se->UnappliedDraft().empty())
+                ? se->UnappliedDraft() : se->GetShaderSource();
+            g_editor.SetText(shown);
+            g_editorSession.BindShader(se->id, se->GetSourceFilePath(), shown);
             ClearErrorMarkers();
             const std::string& compileLog = se->GetCompileErrorLog();
             if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos) {
@@ -3394,11 +3429,13 @@ int main(int argc, char** argv) {
                         continue;
                     if (se->CheckForUpdatesAndReload()) {
                         const std::string& compileLog = se->GetCompileErrorLog();
-                        if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos) {
+                        const bool failed = !se->LastApplyCommitted()
+                            || (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos);
+                        if (failed) {
                             g_consoleLog += "Hot-reload ERROR for " + se->GetEffectName() + ":\n" + compileLog + "\n";
                             if (se == g_selectedEffect) {
-                                g_editor.SetText(se->GetShaderSource());
-                                g_editorSession.ReplaceFromDisk(se->GetShaderSource());
+                                if (!se->UnappliedDraft().empty())
+                                    g_editor.SetText(se->UnappliedDraft());
                                 g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
                             }
                         } else {
@@ -3823,13 +3860,18 @@ static void RenderHotReloadPrompt() {
         if (auto* se = dynamic_cast<ShaderEffect*>(FindEffectById(g_hotReloadAskNode))) {
             se->CheckForUpdatesAndReload();
             if (g_selectedEffect == se) {
-                g_editor.SetText(se->GetShaderSource());
-                g_editorSession.ReplaceFromDisk(se->GetShaderSource());
                 const std::string& compileLog = se->GetCompileErrorLog();
-                if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos)
+                const bool failed = !se->LastApplyCommitted()
+                    || (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos);
+                if (failed) {
+                    if (!se->UnappliedDraft().empty())
+                        g_editor.SetText(se->UnappliedDraft());
                     g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
-                else
+                } else {
+                    g_editor.SetText(se->GetShaderSource());
+                    g_editorSession.ReplaceFromDisk(se->GetShaderSource());
                     ClearErrorMarkers();
+                }
             }
         }
         g_hotReloadAskNode = -1;
@@ -3919,12 +3961,24 @@ static void RenderHotReloadPrompt() {
         }
     }
     const std::string serialized = sceneJson.dump(4) + "\n";
+    bool editorBound = false;
+    std::string appliedSource;
+    std::string editorText = g_editorSession.Text();
+    if (auto* boundShader = dynamic_cast<ShaderEffect*>(FindEffectById(g_editorSession.BoundNodeId()))) {
+        editorBound = true;
+        appliedSource = boundShader->GetShaderSource();
+        if (g_selectedEffect != nullptr && g_selectedEffect->id == boundShader->id)
+            editorText = g_editor.GetText();
+    }
+    const SceneSavePlan plan = PlanSceneSave(filePath, editorBound, appliedSource, editorText);
     std::string writeError;
-    if (!Utils::WriteFileAtomically(filePath, serialized, writeError)) {
+    if (!WritePlannedFiles(plan, serialized, writeError)) {
         g_consoleLog = "Error: " + writeError;
         return;
     }
     g_consoleLog = "Scene saved to: " + filePath;
+    if (!plan.notice.empty())
+        g_consoleLog += "\n" + plan.notice;
 }
 void LoadScene(const std::string& filePath) {
     std::ifstream input(filePath);
@@ -3944,9 +3998,33 @@ void LoadScene(const std::string& filePath) {
         return;
     }
 
+    SceneDocument document = parsed.document;
+    std::string locatorNotes;
+    std::error_code cwdError;
+    const std::string currentFolder = std::filesystem::current_path(cwdError).string();
+    const std::string sceneFolder = std::filesystem::path(filePath).parent_path().string();
+    for (NodeSpec& spec : document.nodes) {
+        if (spec.type != "ShaderEffect" || !spec.raw.contains("sourceFilePath") || !spec.raw["sourceFilePath"].is_string())
+            continue;
+        LocateRequest request;
+        request.locator = spec.raw["sourceFilePath"].get<std::string>();
+        request.sceneFolder = sceneFolder;
+        request.currentFolder = currentFolder;
+        const LocateResult located = ResolveShaderLocator(request, [](const std::string& path) {
+            std::error_code existsError;
+            return std::filesystem::is_regular_file(path, existsError);
+        });
+        if (located.ok)
+            spec.raw["sourceFilePath"] = located.path;
+        if (!located.warning.empty())
+            locatorNotes += located.warning + "\n";
+        else if (!located.ok && !located.error.empty() && located.error != "Not a file locator.")
+            locatorNotes += located.error + "\n";
+    }
+
     std::vector<std::unique_ptr<Effect>> candidate;
     std::string buildError;
-    if (!BuildSceneEffects(parsed.document, static_cast<int>(SCR_WIDTH), static_cast<int>(SCR_HEIGHT), candidate, buildError)) {
+    if (!BuildSceneEffects(document, static_cast<int>(SCR_WIDTH), static_cast<int>(SCR_HEIGHT), candidate, buildError)) {
         g_consoleLog = buildError.empty() ? "The scene was not replaced." : buildError;
         return;
     }
@@ -3975,8 +4053,9 @@ void LoadScene(const std::string& filePath) {
         for (const auto& effect : g_scene) {
             if (auto* se = dynamic_cast<ShaderEffect*>(effect.get())) {
                 g_selectedEffect = se;
-                g_editor.SetText(se->GetShaderSource());
-                g_editorSession.BindShader(se->id, se->GetSourceFilePath(), se->GetShaderSource());
+                const std::string shown = EditorTextForShader(*se);
+                g_editor.SetText(shown);
+                g_editorSession.BindShader(se->id, se->GetSourceFilePath(), shown);
                 ClearErrorMarkers();
                 const std::string& compileLog = se->GetCompileErrorLog();
                 if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos)
@@ -3993,4 +4072,12 @@ void LoadScene(const std::string& filePath) {
     }
     Effect::UpdateNextId(max_id + 1);
     g_consoleLog = "Scene loaded from: " + filePath;
+    if (!locatorNotes.empty())
+        g_consoleLog += "\n" + locatorNotes;
+    for (const auto& effect_ptr : g_scene) {
+        if (auto* se = dynamic_cast<ShaderEffect*>(effect_ptr.get())) {
+            if (!se->LoadNotice().empty())
+                g_consoleLog += se->LoadNotice() + "\n";
+        }
+    }
 }

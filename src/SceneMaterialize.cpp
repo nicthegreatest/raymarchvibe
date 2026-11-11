@@ -36,7 +36,7 @@ bool BuildSceneEffects(const SceneDocument& document, int width, int height, std
                 return false;
             }
             if (auto* shader = dynamic_cast<ShaderEffect*>(effect.get())) {
-                if (spec.inputIds.size() > static_cast<size_t>(shader->GetInputPinCount()))
+                if (shader->IsShadertoyMode() && spec.inputIds.size() > static_cast<size_t>(shader->GetInputPinCount()))
                     shader->EnsureInputPinCount(spec.inputIds.size());
             }
 
@@ -50,6 +50,14 @@ bool BuildSceneEffects(const SceneDocument& document, int width, int height, std
             if (auto* shader = dynamic_cast<ShaderEffect*>(effect)) {
                 for (size_t pin = 0; pin < spec.inputIds.size(); ++pin) {
                     const int sourceId = spec.inputIds[pin];
+                    if (static_cast<int>(pin) >= shader->GetInputPinCount()) {
+                        // A committed one-pin shader does not grow back to four. Empty saved slots are unused.
+                        if (sourceId < 0)
+                            continue;
+                        error = "Shader input pin " + std::to_string(pin) + " is not available. The scene was not replaced.";
+                        out.clear();
+                        return false;
+                    }
                     if (sourceId < 0) {
                         shader->SetInputEffect(static_cast<int>(pin), nullptr);
                         continue;
