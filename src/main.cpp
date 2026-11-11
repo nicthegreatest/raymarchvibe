@@ -29,6 +29,7 @@
 // --- Core App Headers ---
 #include "Effect.h"
 #include "ShaderEffect.h"
+#include "ShaderClock.h"
 #include "Renderer.h"
 #include "ShadertoyIntegration.h"
 
@@ -216,7 +217,8 @@ static bool g_offlineCapturePending = false;
 static bool g_recordingStopRequested = false;
 static int64_t g_offlineAudioRemainder = 0;
 static std::vector<float> g_recordPullScratch;
-// Realtime recordings step shader time by exactly 1/60. The display may be faster.
+// Realtime recordings capture one picture per 1/60. Shader time is each node's
+// clock. The display may be faster.
 static bool g_recordingClockLive = false;
 static double g_recordingTimeOrigin = 0.0;
 static double g_recordingTimeAccum = 0.0;
@@ -269,6 +271,9 @@ static const std::chrono::milliseconds g_drop_cooldown(100); // Minimum 100ms be
 // --- Timeline State (New) ---
 #include "Timeline.h" // For TimelineState struct
 static TimelineState g_timelineState;
+// Shared shader-time step. The Reset button arms the flag; the stepper consumes it.
+static ShaderClockStepper g_shaderClockStepper;
+static bool g_shaderClockResetPending = false;
 
 // Shader Templates
 static const std::string nativeShaderTemplate = R"(#version 330 core
@@ -1348,10 +1353,10 @@ void RenderTimelineWindow() {
     ImGui::Begin("Timeline", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
     ImGui::Checkbox("Enable Timeline Master Control (Sets iTime)", &g_timelineState.isEnabled);
-    ImGui::SameLine(); HelpMarker("If checked, the timeline's current time will be used as the master 'iTime' for shaders. Otherwise, shaders use system time.");
+    ImGui::SameLine(); HelpMarker("With this on, shader time follows the playhead. Play advances each shader at that shader's u_speed, Pause freezes it, scrubbing moves it by the playhead distance times u_speed, and Reset sets it to 0. The playhead only moves while Timeline UI Playback Control is on. With this off, each shader runs on its own clock.");
 
     ImGui::Checkbox("Enable Timeline UI Playback Control", &g_timelineControlActive);
-    ImGui::SameLine(); HelpMarker("When enabled, use Pause/Play/Reset below to control this timeline's playhead. This playhead may or may not be the master 'iTime'.");
+    ImGui::SameLine(); HelpMarker("When this is on, Pause, Play, and Reset control the playhead. The playhead only moves while this is on. Shader time follows that playhead only when Timeline Master Control is also on. With the master off, shaders run on their own clock.");
 
     // Disable timeline playback UI controls if g_timelineControlActive is false
     if (!g_timelineControlActive) {
@@ -1364,7 +1369,12 @@ void RenderTimelineWindow() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Reset")) {
-        if (g_timelineControlActive) g_timelineState.currentTime_seconds = 0.0f; // Use TimelineState
+        if (g_timelineControlActive) {
+            g_timelineState.currentTime_seconds = 0.0f;
+            // Master off only moves the playhead. The free-running clock stays.
+            if (g_timelineState.isEnabled)
+                g_shaderClockResetPending = true;
+        }
     }
 
     if (!g_timelineControlActive) {
@@ -3628,8 +3638,8 @@ int main(int argc, char** argv) {
              }
         }
 
-        // Determine the time value to be used by effects (iTime)
-        // This is the core of "Timeline Control Logic" for shaders
+        // Which nodes are inside their interval. Shader iTime is the per-node
+        // clock below, not this value. The comparisons themselves are unchanged.
         float currentTimeForEffects;
         if (g_videoRecorder.is_recording() && g_recordingSession.active() && g_recordingSession.frozen().offline) {
              currentTimeForEffects = g_offlineTime;
@@ -3639,6 +3649,38 @@ int main(int argc, char** argv) {
                  : static_cast<float>(recordingShownTime);
         } else {
              currentTimeForEffects = g_timelineState.isEnabled ? g_timelineState.currentTime_seconds : (float)glfwGetTime();
+        }
+
+        // One step for every shader, including nodes that are not drawing.
+        // An inactive node's picture is left as it was; only its clock moves,
+        // so it shows the playhead's time when its interval becomes active.
+        // Held realtime refreshes produce no step and do not render.
+        {
+            const bool clockOffline = g_videoRecorder.is_recording() && g_recordingSession.active()
+                && g_recordingSession.frozen().offline;
+            const bool clockRealtime = g_videoRecorder.is_recording() && g_recordingSession.active()
+                && !g_recordingSession.frozen().offline;
+            ShaderClockFrame clockFrame;
+            clockFrame.offlineTake = clockOffline;
+            if (clockOffline && g_offlineClock.armed())
+                clockFrame.offlineTick = g_offlineClock.current().tick;
+            clockFrame.realtimeTake = clockRealtime;
+            clockFrame.recordTick = recordTick;
+            clockFrame.recordingTicks = g_recordingTicks;
+            clockFrame.masterOn = g_timelineState.isEnabled;
+            clockFrame.playheadSeconds = static_cast<double>(g_timelineState.currentTime_seconds);
+            clockFrame.resetRequested = g_shaderClockResetPending;
+            clockFrame.wallDeltaSeconds = static_cast<double>(deltaTime);
+            clockFrame.sceneEpoch = g_sceneEpoch.current;
+            const ShaderClockDecision clockDecision = g_shaderClockStepper.advance(clockFrame);
+            if (clockDecision.resetConsumed)
+                g_shaderClockResetPending = false;
+            if (clockDecision.step.kind != ShaderClockStepKind::None) {
+                for (const auto& effect_ptr : g_scene) {
+                    if (auto* se = dynamic_cast<ShaderEffect*>(effect_ptr.get()))
+                        se->AdvanceClock(clockDecision.step);
+                }
+            }
         }
 
         processInput(window);

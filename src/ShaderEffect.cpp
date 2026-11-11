@@ -311,12 +311,21 @@ void ShaderEffect::SetShadertoyMode(bool mode) {
     (void)mode;
 }
 
-void ShaderEffect::Update(float currentTime) {
+void ShaderEffect::AdvanceClock(const ShaderClockStep& step) {
+    // Same read Update used: the raw fValue, last control named u_speed wins.
+    // "smooth" eases fCurrentValue and does not scale the clock.
     float speed = 1.0f;
-    for (auto& control : m_shadertoyUniformControls) {
-        if (control.name == "u_speed") {
+    for (const auto& control : m_shadertoyUniformControls) {
+        if (control.name == "u_speed")
             speed = control.fValue;
-        }
+    }
+    m_clock.apply(step, static_cast<double>(speed));
+    m_time = static_cast<float>(m_clock.seconds());
+}
+
+void ShaderEffect::Update(float currentTime) {
+    (void)currentTime;
+    for (auto& control : m_shadertoyUniformControls) {
         if (control.smooth) {
             if (control.glslType == "float") {
                 control.fCurrentValue += (control.fValue - control.fCurrentValue) * 0.05f;
@@ -324,8 +333,6 @@ void ShaderEffect::Update(float currentTime) {
             // Add smoothing for other types here if needed
         }
     }
-    m_internalTime += m_deltaTime * speed;
-    m_time = m_internalTime;
 
     if (m_colorCycleState.isEnabled) {
         m_colorCycleState.cycleTime += m_deltaTime * m_colorCycleState.speed;
@@ -1576,7 +1583,7 @@ std::unique_ptr<Effect> ShaderEffect::Clone() const {
     live.controls = ExportControls();
 
     const ShaderClonePlan plan = PlanShaderClone(live, m_origin);
-    // Fresh id. Inputs and uniform locations are not copied; Load compiles the applied source.
+    // Fresh id. Inputs, uniform locations, and shader time are not copied; Load compiles the applied source.
     auto newEffect = std::make_unique<ShaderEffect>("", m_fboWidth, m_fboHeight, false);
     newEffect->name = this->name + " (Copy)";
     newEffect->m_origin = plan.origin;

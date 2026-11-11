@@ -14,6 +14,7 @@ void TestPopupTarget();
 void TestShaderPhase4();
 void TestRecordingPhase5();
 void TestAudioPhase6();
+void TestShaderClock();
 
 int main() {
     TestGraph();
@@ -28,6 +29,7 @@ int main() {
     TestShaderPhase4();
     TestRecordingPhase5();
     TestAudioPhase6();
+    TestShaderClock();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

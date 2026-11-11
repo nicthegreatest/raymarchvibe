@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Effect.h"
+#include "ShaderClock.h"
 #include "ShaderParser.h"
 #include "ShaderStateIO.h"
 #include "ColorPaletteGenerator.h"
@@ -18,6 +19,8 @@ public:
 
     void Load() override;
     void Update(float currentTime) override;
+    // One frame of the shared shader clock, at this node's u_speed. Not a render.
+    void AdvanceClock(const ShaderClockStep& step);
     void Render() override;
     void RenderUI() override;
     GLuint GetOutputTexture() const override;
@@ -132,7 +135,7 @@ private:
 
     std::vector<Effect*> m_inputs;
 
-    float m_internalTime = 0.0f;
+    ShaderClock m_clock;
     float m_mouseState[4];
     int m_currentDisplayWidth, m_currentDisplayHeight;
 

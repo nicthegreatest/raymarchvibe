@@ -507,7 +507,7 @@ Some control names are read by the app itself, not only by your shader:
 
 | Name | What the app does with it | Source |
 |---|---|---|
-| `u_speed` (float) | **Scales the clock**: each frame `m_internalTime += m_deltaTime * speed`, and `iTime` *is* that internal time. The raw slider value is used; `"smooth"` does not apply to it. | `src/ShaderEffect.cpp:225–239` |
+| `u_speed` (float) | **Scales the clock.** Shader time moves by this frame's step times the raw slider value (`"smooth"` does not apply), and that time is uploaded as `iTime`. With Timeline Master Control on, the step is the playhead movement (pause is zero, scrub and loop can go backwards, Reset sets the time to 0). With it off, the step is the frame delta. Changing the slider does not jump `iTime`. A shader without `u_speed` uses 1.0. | `ShaderEffect::AdvanceClock` |
 | `u_objectColor` (vec3) | When the effect's colour-cycle option is enabled, it is overwritten every frame with the cycling gradient colour | `src/ShaderEffect.cpp:241–253` |
 
 Consequences:
@@ -515,7 +515,7 @@ Consequences:
 - **Never multiply `iTime` by `u_speed` in the shader.** The app has already applied it, so `iTime * u_speed` makes the effective speed `u_speed²` (and the in-shader product jumps when the slider moves). Write plain `iTime` and let the app scale it.
 - **Do not name an unrelated slider `u_speed`** (rotation speed, pulse speed, …). It will silently change the speed of *everything* time-driven. Use a specific name such as `u_camSpeed` or `u_rotSpeed`, which scales only what you multiply it into.
 - **Declaring `u_speed` on purpose is fine.** It is the idiomatic way to give users a global animation-speed slider (e.g. `apollonian_network_improved.frag`), as long as the shader never multiplies by it.
-- Without a `u_speed` control the speed is 1.0, so `iTime` advances in real seconds. Camera-surge bounds that rely on real-time decay rates (9.12) hold only in that case.
+- Without a `u_speed` control the speed is 1.0. With Timeline Master Control off, `iTime` then advances in real seconds; with it on, `iTime` follows the playhead at that rate. Camera-surge bounds that rely on real-time decay rates (9.12) hold only when the speed stays 1.0 and the master is off.
 
 
 #### 4.5 Visual-pass sliders and preview sliders
