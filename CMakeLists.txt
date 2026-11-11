@@ -367,6 +367,10 @@ add_executable(RaymarchVibe
   ${CMAKE_CURRENT_SOURCE_DIR}/vendor/imnodes/imnodes.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/vendor/ImGuiFileDialog/ImGuiFileDialog.cpp # Corrected path
   src/AudioSystem.cpp # Ensure this file defines MINIAUDIO_IMPLEMENTATION if using miniaudio header-only
+  src/AudioDownmix.cpp
+  src/AnalysisFreshness.cpp
+  src/CaptureDeviceList.cpp
+  src/LoadedMediaView.cpp
   src/Utils.cpp
   src/ShadertoyIntegration.cpp
   src/NodeTemplates.cpp
@@ -465,6 +469,7 @@ add_executable(RaymarchVibeTests
   tests/test_popup_target.cpp
   tests/test_shader_phase4.cpp
   tests/test_recording_phase5.cpp
+  tests/test_audio_phase6.cpp
   tests/output_node_ui_stub.cpp
   src/InputOwnership.cpp
   src/TimelineModel.cpp
@@ -481,6 +486,10 @@ add_executable(RaymarchVibeTests
   src/OutputNode.cpp
   src/RecordingSession.cpp
   src/AudioSystem.cpp
+  src/AudioDownmix.cpp
+  src/AnalysisFreshness.cpp
+  src/CaptureDeviceList.cpp
+  src/LoadedMediaView.cpp
   src/RecordingTarget.cpp
   src/OfflineClock.cpp
   src/RecorderErrorState.cpp

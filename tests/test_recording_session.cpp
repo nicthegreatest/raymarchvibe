@@ -663,8 +663,12 @@ void testAudioSystemFrozenDecoder() {
     const uint64_t generationBeforeFail = audio.FileGeneration();
     audio.ClearLastError();
     audio.LoadWavFile((dir / "missing.wav").string().c_str());
-    CHECK(!audio.IsAudioFileLoaded());
-    CHECK(audio.FileGeneration() != generationBeforeFail);
+    // After Stop the load is no longer refused. Since Phase 6 a failed replacement keeps
+    // the track that was already loaded and reports why the new one could not load.
+    CHECK(audio.GetLastError().find(RecordingSession::kFileLocked) == std::string::npos);
+    CHECK(audio.GetLastError().find("Could not load") != std::string::npos);
+    CHECK(audio.IsAudioFileLoaded());
+    CHECK(audio.FileGeneration() == generationBeforeFail);
 
     RecordingSession::Request needsFile = fileRequest(48000, 1, true);
     needsFile.fileLoaded = false;

@@ -43,6 +43,8 @@
 #include "imnodes.h"
 #include "ImGuiFileDialog.h"
 #include "AudioSystem.h" // Added the actual AudioSystem header
+#include "AnalysisFreshness.h"
+#include "LoadedMediaView.h"
 #include "NodeTemplates.h" // For node template factory functions
 #include "OutputNode.h" // For the Scene Output node
 #include "Bess/Config/Themes.h" // Added Themes header
@@ -2366,6 +2368,12 @@ static void RenderSpectrumMonitor(float panel_width, float height) {
     static float peaks[kSpecBars] = {};
     static float peak_vel[kSpecBars] = {};
     static float peak_hold[kSpecBars] = {};
+    static uint64_t lastVisualGeneration = 0;
+    const uint64_t visualGeneration = g_audioSystem.VisualGeneration();
+    if (VisualGenerationChanged(lastVisualGeneration, visualGeneration)) {
+        ResetSpectrumHistory(levels, peaks, peak_vel, peak_hold, kSpecBars);
+        lastVisualGeneration = visualGeneration;
+    }
 
     const float plot_h = ImMax(48.0f, height);
     ImGui::InvisibleButton("##SpectrumMonitor", ImVec2(ImMax(1.0f, panel_width), plot_h));
@@ -2956,6 +2964,7 @@ static void RenderNowPlayingBody(bool thin) {
     if (g_audioSystem.GetCurrentAudioSource() == AudioSystem::AudioSource::Microphone) {
         ImGui::TextDisabled("Input Device");
         const auto& devices = g_audioSystem.GetCaptureDeviceGUINames();
+        const auto& deviceIds = g_audioSystem.GetCaptureDeviceSelectableLabels();
         if (devices.empty()) {
             ImGui::TextUnformatted("No capture devices found.");
             return;
@@ -2966,7 +2975,8 @@ static void RenderNowPlayingBody(bool thin) {
         if (ImGui::BeginCombo("##InputDevice", preview)) {
             for (size_t i = 0; i < devices.size(); ++i) {
                 const bool is_selected = (selectedDeviceIndex == (int)i);
-                if (ImGui::Selectable(devices[i], is_selected)) {
+                const char* rowLabel = (i < deviceIds.size() && deviceIds[i] != nullptr) ? deviceIds[i] : devices[i];
+                if (ImGui::Selectable(rowLabel, is_selected)) {
                     if (selectedDeviceIndex != (int)i
                         && !refuseRecordingChange(RecordingSession::ChangeKind::Device)) {
                         g_audioSystem.SetSelectedCaptureDeviceIndex(static_cast<int>(i));
@@ -2982,11 +2992,11 @@ static void RenderNowPlayingBody(bool thin) {
         return;
     }
 
-    const char* path = g_audioSystem.GetAudioFilePathBuffer();
-    const char* base = AudioFileBasename(path);
-    const bool has_name = base[0] != '\0';
-    const char* title = has_name ? base : "No file";
-    const bool loaded = g_audioSystem.IsAudioFileLoaded();
+    const LoadedMediaView loadedMedia = g_audioSystem.GetLoadedMedia();
+    const NowPlayingText nowPlaying = DescribeNowPlaying(loadedMedia, g_audioSystem.GetAudioFilePathBuffer());
+    const bool has_name = nowPlaying.hasTitle;
+    const char* title = nowPlaying.title.c_str();
+    const bool loaded = loadedMedia.loaded;
     const std::string& error = g_audioSystem.GetLastError();
     const bool failed = !loaded && !error.empty();
     const char* status = loaded ? "Loaded" : (failed ? "Error" : "Not Loaded");
@@ -3049,6 +3059,20 @@ static void RenderNowPlayingBody(bool thin) {
         ImGui::SetTooltip("%s", error.c_str());
     }
     ImGui::Dummy(ImVec2(row_w, line_h));
+
+    if (!error.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.45f, 0.40f, 1.0f));
+        ImGui::TextWrapped("%s", error.c_str());
+        ImGui::PopStyleColor();
+    }
+    if (nowPlaying.draftDiffers) {
+        const char* draftBase = AudioFileBasename(g_audioSystem.GetAudioFilePathBuffer());
+        if (draftBase[0] != '\0') {
+            ImGui::TextDisabled("%s (not loaded)", draftBase);
+        } else {
+            ImGui::TextDisabled("(not loaded)");
+        }
+    }
 
     const ImGuiStyle& style = ImGui::GetStyle();
     char* audioFilePath = g_audioSystem.GetAudioFilePathBuffer();

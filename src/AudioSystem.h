@@ -5,6 +5,10 @@
 #include "dj_fft.h"
 #include "IAudioListener.h"
 #include "RecordingSession.h"
+#include "AnalysisFreshness.h"
+#include "AudioDownmix.h"
+#include "LoadedMediaView.h"
+#include "TransportSequence.h"
 #include <atomic>
 #include <mutex>
 #include <algorithm>
@@ -27,9 +31,13 @@
 //   * never allocates (the FFT rings are fixed-capacity and preallocated),
 //   * never blocks on a mutex the main thread can hold across a frame
 //     (every lock it takes is a try_lock; on contention the block is skipped),
-//   * never reads `device`, `m_decoder` or `m_listeners` unsynchronised
-//     (capture parameters are cached in atomics at device start, the decoder is
-//     guarded by m_decoderMutex, listeners live in a fixed array of atomic slots).
+//   * never reads `device`, the live decoder slot, or `m_listeners` unsynchronised
+//     (capture parameters are cached in atomics at device start, the decoder slots
+//     are guarded by m_decoderMutex, the transport word is one atomic, listeners
+//     live in a fixed array of atomic slots).
+//   * applies end-of-file with a compare-exchange on the transport word it captured
+//     before the read. A test may install a barrier function pointer. It is null
+//     unless a test sets it, and it is called only after the decoder lock is released.
 // Teardown order (see Shutdown): set m_shuttingDown -> stop the devices (miniaudio
 // joins the device threads) -> uninit the decoder -> uninit the context.
 //
@@ -50,14 +58,19 @@ public:
         AudioFile = 2 // Value 1 is reserved
     };
 
-    // Which transport button is active. Pause and stop both clear m_isPlaying, so the
-    // UI cannot tell them apart from that flag. The audio callback also stores Stopped
-    // when a file reaches the end and rewinds.
+    // Which transport button is active, read from the single transport word. The
+    // audio callback stores Stopped when
+    // a file reaches the end only if no newer play, pause, stop, seek, or load landed
+    // after it captured the transport word. The numeric values match TransportPhase.
     enum class TransportState {
         Stopped = 0,
         Playing,
         Paused
     };
+
+    static_assert(static_cast<uint32_t>(TransportState::Stopped) == static_cast<uint32_t>(TransportPhase::Stopped), "transport phases diverged");
+    static_assert(static_cast<uint32_t>(TransportState::Playing) == static_cast<uint32_t>(TransportPhase::Playing), "transport phases diverged");
+    static_assert(static_cast<uint32_t>(TransportState::Paused) == static_cast<uint32_t>(TransportPhase::Paused), "transport phases diverged");
 
     static const int FFT_SIZE = 1024;
 
@@ -152,6 +165,11 @@ public:
     bool ReadLoadedFileFormat(int& sampleRate, int& channels) const;
     uint64_t FileGeneration() const { return m_fileGeneration; }
     uint64_t DeviceGeneration() const { return m_deviceGeneration; }
+    // Bumped when the loaded file, the source, or the chosen capture device changes.
+    // The spectrum widget drops its bar history when this changes.
+    uint64_t VisualGeneration() const { return m_visualGeneration; }
+    LoadedMediaView GetLoadedMedia() const;
+    const std::vector<const char*>& GetCaptureDeviceSelectableLabels() const;
     // While the session is active, source, file, and capture-device changes are refused.
     void SetRecordingSession(RecordingSession* session) { m_recordingSession = session; }
 
@@ -169,6 +187,19 @@ public:
     void Pause();
     void Stop();
     TransportState GetTransportState() const;
+
+    // Test seams. Production never calls these. They do not open a device.
+    void SetSourceForTest(AudioSource source);
+    void PushFileSamplesForTest(const float* interleaved, size_t frames, size_t channels);
+    void PushMicSamplesForTest(const float* interleaved, size_t frames, size_t channels);
+    bool CopyLatestFileWindowForTest(float* dst, size_t count);
+    bool CopyLatestMicWindowForTest(float* dst, size_t count);
+    // Default is the real miniaudio device. A test installs these and never starts one.
+    void SetPlaybackStartOverrideForTest(bool (*fn)(void*), void* ctx);
+    void SetCaptureOpenOverrideForTest(bool (*fn)(int index, uint64_t idHash, void*), void* ctx);
+    void SetTransportEofBarrierForTest(void (*fn)(void*), void* ctx);
+    void RunPlaybackCallbackForTest(void* output, const void* input, ma_uint32 frames);
+    void InstallCaptureListForTest(const std::vector<std::string>& names, const std::vector<uint64_t>& idHashes);
 
     // Graphic EQ. Off leaves the signal untouched. On, the curve is applied to file
     // playback (speakers and recording) and to the samples that feed the spectrum,
@@ -222,11 +253,9 @@ private:
     struct SampleRing {
         static constexpr size_t CAPACITY = 4 * static_cast<size_t>(FFT_SIZE);
 
-        SampleRing() : m_data(CAPACITY, 0.0f), m_head(0), m_count(0) {}
+        SampleRing() : m_data(CAPACITY, 0.0f), m_head(0), m_count(0), m_produced(0) {}
 
-        // Producer: append `count` raw samples. Mono, or interleaved multi-channel - the
-        // ring stores whatever it is handed, which is what the original microphone path
-        // did (it appended frameCount * channels samples without mixing).
+        // Producer: append `count` already-mono samples. Callers hold m_bufferMutex.
         void pushRaw(const float* src, size_t count) {
             if (src == nullptr || count == 0) return;
             if (count >= CAPACITY) {
@@ -246,24 +275,25 @@ private:
             if (count > first) std::memcpy(&m_data[0], src + first, (count - first) * sizeof(float));
             m_head = (m_head + count) % CAPACITY;
             m_count += count;
+            m_produced += count;
         }
 
-        // Producer: append the mono mix of `frames` interleaved frames. Averaging the first
-        // sample pair of each frame with stride 2 is bit-for-bit what the original file
-        // path did for any source with more than one channel:
-        //     pushed.push_back((pSamples[i * 2] + pSamples[i * 2 + 1]) * 0.5f);
-        void pushFrames(const float* interleaved, size_t frames) {
-            if (interleaved == nullptr || frames == 0) return;
+        // One mono sample per frame, written straight into the ring (no temporary buffer,
+        // so the audio callback can call it). Mono is the sample. Two or more channels
+        // average the first two, using stride = channels. Later channels are ignored.
+        // Stereo is the same expression the file path used to apply with a hard-coded stride of 2.
+        void pushDownmix(const float* interleaved, size_t frames, int channels) {
+            if (interleaved == nullptr || frames == 0 || channels <= 0) return;
             if (frames > CAPACITY) {
-                // Only the newest CAPACITY frames can ever be observed.
-                interleaved += (frames - CAPACITY) * 2;
+                interleaved += (frames - CAPACITY) * static_cast<size_t>(channels);
                 frames = CAPACITY;
             }
             for (size_t i = 0; i < frames; ++i) {
-                m_data[m_head] = (interleaved[i * 2] + interleaved[i * 2 + 1]) * 0.5f;
-                if (++m_head == CAPACITY) m_head = 0;   // overwriting the oldest sample
+                m_data[m_head] = DownmixFrame(interleaved + i * static_cast<size_t>(channels), channels);
+                if (++m_head == CAPACITY) m_head = 0;
                 if (m_count < CAPACITY) ++m_count;
             }
+            m_produced += frames;
         }
 
         // Consumer: copy the newest min(count, size()) samples, oldest first.
@@ -277,11 +307,19 @@ private:
         }
 
         size_t size() const { return m_count; }
+        // Frames accepted since construction. clear() does not reset it: a stop is not
+        // a new analysis, and ProcessAudio uses a change here as "new samples arrived".
+        uint64_t produced() const { return m_produced; }
+        void clear() {
+            m_head = 0;
+            m_count = 0;
+        }
 
     private:
         std::vector<float> m_data; // preallocated in the constructor, never resized
         size_t m_head;             // next write position
         size_t m_count;            // valid samples (saturates at CAPACITY)
+        uint64_t m_produced;       // touched only while m_bufferMutex is held
     };
 
     // Listeners are called from the audio thread, so they live in a fixed array of
@@ -293,7 +331,14 @@ private:
     ma_device device;
     ma_device m_playbackDevice; // For audio file playback
     ma_device_config deviceConfig;
-    ma_decoder m_decoder;       // guarded by m_decoderMutex
+    // Two decoder objects at fixed addresses. The resampler inside ma_decoder points
+    // into its own struct, so the live decoder is never moved or copied. The idle
+    // slot is opened first. Only a validated file replaces the live slot, under
+    // m_decoderMutex. m_slotLive / m_liveSlot are written on the main thread under
+    // that lock and read by the callback under the same lock.
+    ma_decoder m_decoderSlot[2];
+    bool m_slotLive[2];
+    int m_liveSlot;
     ma_decoder m_recordDecoder; // main thread only; live while m_recordPullActive
     std::atomic<bool> m_recordPullActive;
     std::string m_loadedFilePath; // path actually opened by LoadWavFile, main thread only
@@ -305,8 +350,11 @@ private:
     bool captureDevicesEnumerated;            // main thread only
     std::atomic<bool> audioFileLoaded;
     bool enableAudioShaderLink;               // main thread only
-    std::atomic<bool> m_isPlaying;
-    std::atomic<TransportState> m_transportState;
+    // The only transport state. Sequence in the high bits, TransportPhase in the low
+    // byte. The callback and the main thread both update it with compare-exchange.
+    // There is deliberately no separate playing flag: a mirror written after the
+    // end-of-file exchange could overwrite a Play that landed in between.
+    std::atomic<uint64_t> m_transportWord;
     std::atomic<bool> m_shuttingDown;
 
     // Audio data and properties
@@ -323,7 +371,7 @@ private:
     // touching the decoder (which may be mid reload).
     std::atomic<ma_uint32> m_playbackBytesPerFrame;
 
-    // Guards m_decoder. Never taken with a blocking lock by the audio thread.
+    // Guards the live decoder slot. Never taken with a blocking lock by the audio thread.
     std::mutex m_decoderMutex;
     // Guards the two FFT sample rings below. Short critical sections on both sides.
     std::mutex m_bufferMutex;
@@ -335,18 +383,30 @@ private:
     std::vector<float> m_fftData;                 // main thread only
     std::array<float, 4> m_audioBands;            // main thread only, normalised 0..1 (raw)
     std::array<float, 4> m_audioBandsAtt;         // main thread only, enveloped 0..1
+    // Main thread only. Decides whether ProcessAudio analyses, holds, or goes quiet.
+    FreshnessClock m_freshness;
+    // Bumped on pause, stop, end of file, mic stop, source switch, and a successful
+    // load. The callback may fetch_add it. ProcessAudio only loads it.
+    std::atomic<uint64_t> m_analysisStopGeneration;
 
     // Capture device information
     std::vector<ma_device_info> miniaudioAvailableCaptureDevicesInfo; // main thread only
-    std::vector<std::string>    miniaudioCaptureDevice_StdString_Names; // main thread only
+    std::vector<std::string>    miniaudioCaptureDevice_StdString_Names; // display text, no "##"
     std::vector<const char*>    miniaudioCaptureDevice_CString_Names;   // main thread only
+    std::vector<std::string>    miniaudioCaptureDevice_SelectableLabels; // "name##index"
+    std::vector<const char*>    miniaudioCaptureDevice_SelectableCStrings;
+    std::vector<uint64_t>       m_captureDeviceIdHashes;
     int selectedActualCaptureDeviceIndex;                              // main thread only
     std::atomic<AudioSource> currentAudioSource;
     // Bumped when the opened file or the capture device actually changes. A refused
     // mid-take call leaves the value alone. Main thread only.
     uint64_t m_fileGeneration = 0;
     uint64_t m_deviceGeneration = 0;
+    uint64_t m_visualGeneration = 0;
     RecordingSession* m_recordingSession = nullptr;
+    // Set when a test override accepted the start. Never means ma_device_init ran.
+    bool m_playbackUsingOverride = false;
+    bool m_captureUsingOverride = false;
 
     // Audio file playback data (main thread only)
     std::vector<float> audioFileSamples;
@@ -374,6 +434,23 @@ private:
     void pushFileFftSamples(const float* pSamples, size_t frameCount, size_t channels, bool block);
     // True when a live take refuses this change. The previous device, file, or source stays.
     bool refuseRecordingChange(RecordingSession::ChangeKind kind);
+    void PublishTransportState(TransportState state);
+    void noteSourceStopped();
+    void noteVisualChange();
+    void clearSampleRings();
+    void publishCaptureEntries(const std::vector<std::string>& names, const std::vector<uint64_t>& idHashes);
+    void logOneError(const std::string& message);
+    int idleDecoderSlot() const;
+    ma_decoder& LiveDecoder();
+    using PlaybackStartFn = bool (*)(void*);
+    using CaptureOpenFn = bool (*)(int, uint64_t, void*);
+    using EofBarrierFn = void (*)(void*);
+    std::atomic<PlaybackStartFn> m_playbackStartOverride;
+    std::atomic<void*> m_playbackStartOverrideCtx;
+    std::atomic<CaptureOpenFn> m_captureOpenOverride;
+    std::atomic<void*> m_captureOpenOverrideCtx;
+    std::atomic<EofBarrierFn> m_eofBarrier;
+    std::atomic<void*> m_eofBarrierCtx;
 
     // Cascaded peaking filters. m_callbackEq is audio-thread only. m_mainEq is main-thread
     // only (offline read and the record pull, which run while the playback callback is live).

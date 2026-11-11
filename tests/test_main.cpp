@@ -13,6 +13,7 @@ void TestTimelineModel();
 void TestPopupTarget();
 void TestShaderPhase4();
 void TestRecordingPhase5();
+void TestAudioPhase6();
 
 int main() {
     TestGraph();
@@ -26,6 +27,7 @@ int main() {
     TestPopupTarget();
     TestShaderPhase4();
     TestRecordingPhase5();
+    TestAudioPhase6();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }
