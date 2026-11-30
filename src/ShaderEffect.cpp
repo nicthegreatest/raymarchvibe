@@ -7,6 +7,7 @@
 #include "ShaderCandidate.h"
 #include "TimelineModel.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "ImGuiFileDialog.h"
 #include <cmath> // For sin, cos in color cycling
 #include <fstream>
@@ -726,11 +727,9 @@ void ShaderEffect::RenderUI() {
         }
     }
 
-    if (ImGui::CollapsingHeader("Parsed Uniforms##EffectParsedUniforms", ImGuiTreeNodeFlags_DefaultOpen)) {
-        RenderParsedUniformsUI();
-    }
+    RenderParsedUniformsUI();
 
-    if (ImGui::CollapsingHeader("Shader Defines##EffectDefines", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("Shader Defines##EffectDefines")) {
         RenderDefineControlsUI();
     }
 
@@ -743,49 +742,340 @@ bool ShaderEffect::IsShadertoyMode() const {
     return m_isShadertoyMode;
 }
 
-// Obsolete function, replaced by data-driven UI from shader parsing.
+namespace {
+
+std::string ExplicitGroupText(const ShaderToyUniformControl& control) {
+    if (!control.metadata.is_object())
+        return {};
+    const auto found = control.metadata.find("group");
+    if (found == control.metadata.end() || !found->is_string())
+        return {};
+    return found->get<std::string>();
+}
+
+SliderValueState ShaderValueStateFrom(const ShaderToyUniformControl& control) {
+    SliderValueState state;
+    state.fValue = control.fValue;
+    state.fCurrentValue = control.fCurrentValue;
+    state.iValue = control.iValue;
+    state.bValue = control.bValue;
+    for (int index = 0; index < 2; ++index)
+        state.v2[index] = control.v2Value[index];
+    for (int index = 0; index < 3; ++index)
+        state.v3[index] = control.v3Value[index];
+    for (int index = 0; index < 4; ++index)
+        state.v4[index] = control.v4Value[index];
+    state.paletteMode = control.paletteMode;
+    state.harmony = control.selectedHarmonyType;
+    state.gradientMode = control.gradientMode;
+    return state;
+}
+
+void ApplyShaderValueState(ShaderToyUniformControl& control, const SliderValueState& state) {
+    control.fValue = state.fValue;
+    control.fCurrentValue = state.fCurrentValue;
+    control.iValue = state.iValue;
+    control.bValue = state.bValue;
+    for (int index = 0; index < 2; ++index)
+        control.v2Value[index] = state.v2[index];
+    for (int index = 0; index < 3; ++index)
+        control.v3Value[index] = state.v3[index];
+    for (int index = 0; index < 4; ++index)
+        control.v4Value[index] = state.v4[index];
+    control.paletteMode = state.paletteMode;
+    control.selectedHarmonyType = state.harmony;
+    control.gradientMode = state.gradientMode;
+}
+
+int ClampedHarmony(int harmony) {
+    const int last = static_cast<int>(ColorPaletteGenerator::HarmonyType::Square);
+    if (harmony < 0 || harmony > last)
+        return 0;
+    return harmony;
+}
+
+float ValueRowWidth() {
+    const float button = ImGui::GetFrameHeight();
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    return std::max(1.0f, ImGui::GetContentRegionAvail().x - 2.0f * button - 2.0f * gap);
+}
+
+int ComponentUnderItem(int count) {
+    if (count <= 1)
+        return 0;
+    const float minX = ImGui::GetItemRectMin().x;
+    const float width = ImGui::GetItemRectMax().x - minX;
+    if (!(width > 0.0f))
+        return 0;
+    int index = static_cast<int>((ImGui::GetIO().MousePos.x - minX) / width * static_cast<float>(count));
+    if (index < 0)
+        index = 0;
+    if (index >= count)
+        index = count - 1;
+    return index;
+}
+
+std::vector<glm::vec3> HeaderSwatchColors(const ShaderToyUniformControl& control) {
+    if (control.paletteMode == 1 && control.gradientMode && !control.gradientColors.empty())
+        return control.gradientColors;
+    if (control.paletteMode == 1 && !control.generatedPalette.empty())
+        return control.generatedPalette;
+    if (control.paletteMode == 1) {
+        const glm::vec3 base(control.v3Value[0], control.v3Value[1], control.v3Value[2]);
+        const auto harmony = static_cast<ColorPaletteGenerator::HarmonyType>(ClampedHarmony(control.selectedHarmonyType));
+        const std::vector<glm::vec3> generated = ColorPaletteGenerator::GeneratePalette(base, harmony, 5);
+        if (!generated.empty())
+            return generated;
+    }
+    return {glm::vec3(control.v3Value[0], control.v3Value[1], control.v3Value[2])};
+}
+
+void DrawHeaderSwatches(const std::vector<glm::vec3>& colors) {
+    if (colors.empty())
+        return;
+    const int shown = std::min(static_cast<int>(colors.size()), 5);
+    const float box = 10.0f;
+    const float gap = 2.0f;
+    const ImVec2 headerMin = ImGui::GetItemRectMin();
+    const ImVec2 headerMax = ImGui::GetItemRectMax();
+    const float row = static_cast<float>(shown) * box + static_cast<float>(shown - 1) * gap;
+    float x = headerMax.x - ImGui::GetStyle().FramePadding.x - row;
+    const float minX = headerMin.x + ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.x * 2.0f;
+    if (x < minX)
+        x = minX;
+    const float y = headerMin.y + (headerMax.y - headerMin.y - box) * 0.5f;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    for (int index = 0; index < shown; ++index) {
+        const size_t source = shown == 1
+            ? 0
+            : static_cast<size_t>(index) * (colors.size() - 1) / static_cast<size_t>(shown - 1);
+        const glm::vec3& color = colors[source];
+        const ImVec2 minCorner(x, y);
+        const ImVec2 maxCorner(x + box, y + box);
+        draw->AddRectFilled(minCorner, maxCorner, ImGui::ColorConvertFloat4ToU32(ImVec4(color.x, color.y, color.z, 1.0f)));
+        draw->AddRect(minCorner, maxCorner, ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.85f)));
+        x += box + gap;
+    }
+}
+
+} // namespace
+
+void ShaderEffect::RememberDeclaredDefaults() {
+    // Parser output is still the shader's declared values. Sync and saved overlays come later.
+    m_declaredDefaults.clear();
+    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls)
+        m_declaredDefaults[control.name] = ShaderValueStateFrom(control);
+}
+
+void ShaderEffect::RetainSliderLocks() {
+    std::vector<std::string> names;
+    names.reserve(m_shadertoyUniformControls.size());
+    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls)
+        names.push_back(control.name);
+    m_sliderLocks.Retain(id, names);
+}
+
+void ShaderEffect::RebuildPaletteFromBase(ShaderToyUniformControl& control) {
+    if (!control.isPalette || control.paletteMode != 1)
+        return;
+    const glm::vec3 base(control.v3Value[0], control.v3Value[1], control.v3Value[2]);
+    const auto harmony = static_cast<ColorPaletteGenerator::HarmonyType>(ClampedHarmony(control.selectedHarmonyType));
+    control.generatedPalette = ColorPaletteGenerator::GeneratePalette(base, harmony, 5);
+    if (control.gradientMode)
+        control.gradientColors = ColorPaletteGenerator::GenerateGradient(control.generatedPalette, 10);
+    else
+        control.gradientColors.clear();
+    ++control.paletteRevision;
+}
+
+void ShaderEffect::ResetUniformToDeclared(ShaderToyUniformControl& control) {
+    const auto found = m_declaredDefaults.find(control.name);
+    if (found == m_declaredDefaults.end())
+        return;
+    SliderValueState live = ShaderValueStateFrom(control);
+    ApplyDeclaredSliderValue(live, found->second);
+    ApplyShaderValueState(control, live);
+    control.generatedPalette.clear();
+    control.gradientColors.clear();
+    ++control.paletteRevision;
+    RebuildPaletteFromBase(control);
+}
+
+void ShaderEffect::ClaimPerformWheel() {
+    // SetItemUsingMouseWheel claims the last item when that item is hovered.
+    // SetKeyOwner covers a colour editor made of several items, where the last item is not the one under the cursor.
+    ImGui::SetItemUsingMouseWheel();
+    ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGui::GetID("##wheel"));
+    m_performWheelClaimed = true;
+}
+
+void ShaderEffect::HandleUniformHover(ShaderToyUniformControl& control, bool hovered, int componentIndex) {
+    const bool locked = m_sliderLocks.IsLocked(id, control.name);
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        ResetUniformToDeclared(control);
+        if (!locked)
+            ClaimPerformWheel();
+        return;
+    }
+    if (!hovered || locked)
+        return;
+
+    ClaimPerformWheel();
+    const int notches = WheelNotches(ImGui::GetIO().MouseWheel);
+    if (notches == 0)
+        return;
+    const NudgeModifier modifier = NudgeModifierFromKeys(ImGui::GetIO().KeyShift, ImGui::GetIO().KeyCtrl);
+    if (control.glslType == "bool") {
+        // One notch toggles. Zero notches leave the checkbox alone.
+        control.bValue = NudgeBool(control.bValue, notches);
+    } else if (control.glslType == "int") {
+        control.iValue = NudgeInt(control.iValue, control.metadata.value("min", 0), control.metadata.value("max", 100), modifier, notches);
+    } else if (control.glslType == "float") {
+        control.fValue = NudgeFloat(control.fValue, control.metadata.value("min", 0.0f), control.metadata.value("max", 1.0f), modifier, notches);
+    } else if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
+        // Drag rows nudge the component under the cursor. Colour editors nudge every channel in 0..1.
+        const bool color = control.isColor;
+        const float minValue = color ? 0.0f : control.metadata.value("min", 0.0f);
+        const float maxValue = color ? 1.0f : control.metadata.value("max", 1.0f);
+        const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
+        float* values = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
+        NudgeFloatComponents(values, count, color ? -1 : componentIndex, minValue, maxValue, modifier, notches);
+        if (control.isPalette && control.paletteMode == 1)
+            RebuildPaletteFromBase(control);
+    }
+}
+
+void ShaderEffect::DrawLockButton(const std::string& uniformName) {
+    const bool locked = m_sliderLocks.IsLocked(id, uniformName);
+    const float size = ImGui::GetFrameHeight();
+    if (locked) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    }
+    if (ImGui::Button("L##lock", ImVec2(size, size)))
+        m_sliderLocks.Toggle(id, uniformName);
+    if (locked)
+        ImGui::PopStyleColor(2);
+    if (ImGui::IsItemHovered()) {
+        if (locked)
+            ImGui::SetTooltip("Unlock this slider");
+        else
+            ImGui::SetTooltip("Lock this slider");
+    }
+}
+
+void ShaderEffect::DrawResetButton(ShaderToyUniformControl& control) {
+    const float size = ImGui::GetFrameHeight();
+    if (ImGui::Button("R##reset", ImVec2(size, size)))
+        ResetUniformToDeclared(control);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Reset to the shader default");
+}
+
+bool ShaderEffect::EditColorValue(ShaderToyUniformControl& control, const std::string& imguiLabel, int components, float itemWidth) {
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float used = itemWidth > 0.0f ? itemWidth : ImGui::CalcItemWidth();
+    if (itemWidth > 0.0f)
+        ImGui::SetNextItemWidth(itemWidth);
+    const ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoOptions;
+    bool changed = false;
+    if (components == 3)
+        changed = ImGui::ColorEdit3(imguiLabel.c_str(), control.v3Value, flags);
+    else
+        changed = ImGui::ColorEdit4(imguiLabel.c_str(), control.v4Value, flags);
+    const ImVec2 corner(origin.x + used, ImGui::GetItemRectMax().y);
+    const bool hovered = ImGui::IsMouseHoveringRect(origin, corner, true) && ImGui::IsWindowHovered();
+    HandleUniformHover(control, hovered, -1);
+    return changed;
+}
+
+void ShaderEffect::RenderScalarRow(ShaderToyUniformControl& control) {
+    const bool locked = m_sliderLocks.IsLocked(id, control.name);
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    const float width = ValueRowWidth();
+    const std::string valueLabel = WidgetLabel("", "value");
+    const float step = control.metadata.value("step", 0.01f);
+
+    if (locked)
+        ImGui::BeginDisabled();
+
+    if (control.glslType == "bool") {
+        ImGui::Checkbox(valueLabel.c_str(), &control.bValue);
+    } else if (control.glslType == "float") {
+        ImGui::SetNextItemWidth(width);
+        ImGui::SliderFloat(valueLabel.c_str(), &control.fValue, control.metadata.value("min", 0.0f), control.metadata.value("max", 1.0f));
+    } else if (control.glslType == "int") {
+        ImGui::SetNextItemWidth(width);
+        ImGui::SliderInt(valueLabel.c_str(), &control.iValue, control.metadata.value("min", 0), control.metadata.value("max", 100));
+    } else if (control.glslType == "vec2") {
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat2(valueLabel.c_str(), control.v2Value, step);
+    } else if (control.glslType == "vec3") {
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat3(valueLabel.c_str(), control.v3Value, step);
+    } else if (control.glslType == "vec4") {
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat4(valueLabel.c_str(), control.v4Value, step);
+    }
+
+    if (locked)
+        ImGui::EndDisabled();
+
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    int component = -1;
+    if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
+        const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
+        component = ComponentUnderItem(count);
+    }
+    HandleUniformHover(control, hovered, component);
+
+    ImGui::SameLine(0.0f, gap);
+    DrawLockButton(control.name);
+    ImGui::SameLine(0.0f, gap);
+    DrawResetButton(control);
+}
+
+void ShaderEffect::RenderOneParsedUniform(ShaderToyUniformControl& control) {
+    const std::string label = control.metadata.value("label", control.name);
+    ImGui::PushID(control.name.c_str());
+    if (control.isColor && (control.glslType == "vec3" || control.glslType == "vec4")) {
+        const int components = control.glslType == "vec4" ? 4 : 3;
+        RenderEnhancedColorControl(control, label, components);
+    } else if (control.glslType == "bool" || control.glslType == "float" || control.glslType == "int"
+        || control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
+        ImGui::TextWrapped("%s", label.c_str());
+        RenderScalarRow(control);
+    }
+    ImGui::PopID();
+}
 
 void ShaderEffect::RenderParsedUniformsUI() {
+    m_performWheelClaimed = false;
     for (const std::string& warning : m_uniformWarnings)
         ImGui::TextWrapped("%s", warning.c_str());
 
     if (m_shadertoyUniformControls.empty()) {
         ImGui::TextDisabled(" (No parsed uniforms detected)");
-        return;
-    }
-
-    for (size_t i = 0; i < m_shadertoyUniformControls.size(); ++i) {
-        auto& control = m_shadertoyUniformControls[i];
-        std::string label = control.metadata.value("label", control.name);
-        ImGui::PushID(static_cast<int>(i));
-        const std::string valueLabel = WidgetLabel(label, "value");
-
-        float step = control.metadata.value("step", 0.01f);
-
-        if (control.glslType == "bool") {
-            ImGui::Checkbox(valueLabel.c_str(), &control.bValue);
-        } else if (control.glslType == "float") {
-            ImGui::SliderFloat(valueLabel.c_str(), &control.fValue, control.metadata.value("min", 0.0f), control.metadata.value("max", 1.0f));
-        } else if (control.glslType == "int") {
-            ImGui::SliderInt(valueLabel.c_str(), &control.iValue, control.metadata.value("min", 0), control.metadata.value("max", 100));
-        } else if (control.glslType == "vec2") {
-            ImGui::DragFloat2(valueLabel.c_str(), control.v2Value, step);
-        } else if (control.glslType == "vec3") {
-            if (control.isColor) {
-                RenderEnhancedColorControl(control, label, 3);
-            } else {
-                ImGui::DragFloat3(valueLabel.c_str(), control.v3Value, step);
-            }
-        } else if (control.glslType == "vec4") {
-            if (control.isColor) {
-                RenderEnhancedColorControl(control, label, 4);
-            } else {
-                ImGui::DragFloat4(valueLabel.c_str(), control.v4Value, step);
-            }
+    } else {
+        std::vector<SliderGroup> resolved;
+        resolved.reserve(m_shadertoyUniformControls.size());
+        for (const ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+            const std::string label = control.metadata.value("label", control.name);
+            resolved.push_back(ResolveSliderGroup(control.name, label, control.glslType, control.isColor, control.isPalette, ExplicitGroupText(control)));
         }
 
-        ImGui::PopID();
+        for (SliderGroup group : GroupsWithMembers(resolved)) {
+            const std::string header = std::string(SliderGroupLabel(group)) + "###PerformGroup" + std::to_string(static_cast<int>(group));
+            if (!ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+                continue;
+            for (size_t index : MemberIndices(resolved, group))
+                RenderOneParsedUniform(m_shadertoyUniformControls[index]);
+        }
     }
+
+    // A notch over an unlocked slider is claimed above. Anything else, including a locked slider, keeps normal panel scrolling.
+    if (!m_performWheelClaimed)
+        ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner);
 }
 
 void ShaderEffect::RenderDefineControlsUI() {
@@ -894,13 +1184,18 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
         g_palettePopup.Close();
 
     if (!control.isPalette) {
-        // Backward compatibility: render as standard color picker
-        const std::string colorLabel = WidgetLabel(label, "color");
-        if (components == 3) {
-            ImGui::ColorEdit3(colorLabel.c_str(), control.v3Value);
-        } else {
-            ImGui::ColorEdit4(colorLabel.c_str(), control.v4Value);
-        }
+        ImGui::TextWrapped("%s", label.c_str());
+        const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        const bool locked = m_sliderLocks.IsLocked(id, control.name);
+        if (locked)
+            ImGui::BeginDisabled();
+        EditColorValue(control, WidgetLabel("", "color"), components, ValueRowWidth());
+        if (locked)
+            ImGui::EndDisabled();
+        ImGui::SameLine(0.0f, gap);
+        DrawLockButton(control.name);
+        ImGui::SameLine(0.0f, gap);
+        DrawResetButton(control);
         return;
     }
 
@@ -909,8 +1204,16 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
     const std::string paletteHeader = WidgetLabel(label + " [Palette]", "palette");
     bool expanded = ImGui::CollapsingHeader(paletteHeader.c_str());
     ImGui::PopStyleColor();
+    DrawHeaderSwatches(HeaderSwatchColors(control));
+    HandleUniformHover(control, ImGui::IsItemHovered(), -1);
+    DrawLockButton(control.name);
+    ImGui::SameLine();
+    DrawResetButton(control);
 
     if (expanded) {
+        const bool lockBody = m_sliderLocks.IsLocked(id, control.name);
+        if (lockBody)
+            ImGui::BeginDisabled();
         // Determine if this is a secondary color control (should have Sync option)
         // Use the same detection logic as the parser - check paletteControlIndex
         bool isSecondaryControl = false;
@@ -986,11 +1289,7 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
         if (control.paletteMode == 0) {
             // Individual color picking mode
             const std::string colorLabel = WidgetLabel("Color", "color");
-            if (components == 3) {
-                ImGui::ColorEdit3(colorLabel.c_str(), control.v3Value);
-            } else {
-                ImGui::ColorEdit4(colorLabel.c_str(), control.v4Value);
-            }
+            EditColorValue(control, colorLabel, components, 0.0f);
         } else if (control.paletteMode == 1) {
             // Palette generation mode
 
@@ -1080,13 +1379,8 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
             
             // --- Controls drawn after preview ---
             // These controls will update the data that is used in the *next* frame's preview.
-            bool baseColorChanged = false;
             const std::string baseLabel = WidgetLabel("Base Color", "base");
-            if (components == 3) {
-                baseColorChanged = ImGui::ColorEdit3(baseLabel.c_str(), control.v3Value);
-            } else {
-                baseColorChanged = ImGui::ColorEdit4(baseLabel.c_str(), control.v4Value);
-            }
+            const bool baseColorChanged = EditColorValue(control, baseLabel, components, 0.0f);
 
             const char* harmonies[] = { "Monochromatic", "Complementary", "Triadic", "Analogous", "Split-Complementary", "Square" };
             const std::string harmonyLabel = WidgetLabel("Harmony", "harmony");
@@ -1191,6 +1485,8 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
                 ImGui::Text("Set a primary color control to Palette mode with Gradient enabled");
             }
         }
+        if (lockBody)
+            ImGui::EndDisabled();
     }
 }
 
@@ -1498,6 +1794,8 @@ void ShaderEffect::ParseShaderControls() {
     m_constControls = m_shaderParser.GetConstControls();
     m_shadertoyUniformControls = m_shaderParser.GetUniformControls();
     m_uniformWarnings = m_shaderParser.GetUniformWarnings();
+    RememberDeclaredDefaults();
+    RetainSliderLocks();
 
     // ===================== PALETTE CONTROL SUMMARY =====================
     // Log palette control summary once per shader load (not on every UI render)

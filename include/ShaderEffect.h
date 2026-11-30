@@ -5,8 +5,10 @@
 #include "ShaderClock.h"
 #include "ShaderParser.h"
 #include "ShaderStateIO.h"
+#include "SliderGroups.h"
 #include "ColorPaletteGenerator.h"
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -100,6 +102,17 @@ private:
     void RenderNativeParamsUI();
     void RenderShadertoyParamsUI();
     void RenderParsedUniformsUI();
+    void RememberDeclaredDefaults();
+    void RetainSliderLocks();
+    void ResetUniformToDeclared(ShaderToyUniformControl& control);
+    void RenderOneParsedUniform(ShaderToyUniformControl& control);
+    void RenderScalarRow(ShaderToyUniformControl& control);
+    void HandleUniformHover(ShaderToyUniformControl& control, bool hovered, int componentIndex);
+    void ClaimPerformWheel();
+    bool EditColorValue(ShaderToyUniformControl& control, const std::string& imguiLabel, int components, float itemWidth);
+    void DrawLockButton(const std::string& uniformName);
+    void DrawResetButton(ShaderToyUniformControl& control);
+    void RebuildPaletteFromBase(ShaderToyUniformControl& control);
     void RenderDefineControlsUI();
     void RenderConstControlsUI();
     void RenderColorCycleUI();
@@ -196,6 +209,10 @@ private:
 
     int m_channelPendingTextureLoad = -1;
     uint64_t m_interfaceEpoch = 0;
+    // In memory only. Not written to the scene, and not stored in imgui.ini.
+    SliderLockSet m_sliderLocks;
+    std::map<std::string, SliderValueState> m_declaredDefaults;
+    bool m_performWheelClaimed = false;
 
     static GLuint s_dummyTexture;
     static ShaderPinUnlinkFn s_pinUnlink;

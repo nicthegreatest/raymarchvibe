@@ -1838,6 +1838,7 @@ void RenderHelpWindow() {
     ImGui::BulletText("F6: Show or hide this Help");
     ImGui::BulletText("Space: Show or hide the interface");
     ImGui::BulletText("Shift+click a node: Cut (instant switch)");
+    ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse), right-click resets, L locks");
     ImGui::Separator();
     ImGui::TextUnformatted("Graph");
     ImGui::TextWrapped("Right-click the canvas to add a node.");

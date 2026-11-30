@@ -19,6 +19,7 @@ void TestShaderPreprocess();
 void TestTransitionCache();
 void TestFramebufferAlloc();
 void TestPerformLayout();
+void TestSliderGroups();
 
 int main() {
     TestGraph();
@@ -38,6 +39,7 @@ int main() {
     TestTransitionCache();
     TestFramebufferAlloc();
     TestPerformLayout();
+    TestSliderGroups();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

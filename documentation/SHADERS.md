@@ -308,6 +308,10 @@ uniform float u_scale = 1.0; // {"widget":"slider", "min":0.0, "max":10.0}
 uniform int u_count = 5; // {"widget":"slider", "min":1, "max":20}
 ```
 
+The Perform panel sorts these controls into Colour, Motion, Audio, Quality, and Other. A section with no controls is hidden. Add an optional `"group"` key to the same comment to choose the section: `Colour` (or `Color`), `Motion`, `Audio`, `Quality`, or `Other`. The match ignores case and surrounding spaces. Any other word is ignored, and the panel guesses from the name and the label: colour words first, then audio, then motion, then quality.
+
+Hover an unlocked slider and roll the wheel to nudge it. Shift is a fine step (0.1% of the range), Ctrl is a coarse step (10%). An integer moves by 1, or by 10 with Ctrl. `step` does not change the wheel. The L button locks that slider for this node until you quit. A locked slider ignores the drag and the wheel, and the lock is not saved in the scene. Right-click the slider, or the R button, puts that one control back to the default written in the shader.
+
 #### Color Picker (`"widget":"color"`)
 - **Applicable types:** `vec3`, `vec4`
 
