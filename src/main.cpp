@@ -3899,12 +3899,15 @@ void processInput(GLFWwindow *window) {
 void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
     (void)window;
     glViewport(0, 0, width, height);
+    // Cancel the blend before a node framebuffer is retired, so the blend
+    // cannot keep a texture name this resize deletes. A non-positive size
+    // leaves both the blend targets and the node targets alone.
+    g_transitions.Resize(width, height);
     for (const auto& effect_ptr : g_scene) {
         if (auto* se = dynamic_cast<ShaderEffect*>(effect_ptr.get())) {
             se->ResizeFrameBuffer(width, height);
         }
     }
-    g_transitions.Resize(width, height);
 }
 void mouse_cursor_position_callback(GLFWwindow* window, double xpos, double ypos) {
     (void)window;

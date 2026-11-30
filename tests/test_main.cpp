@@ -17,6 +17,7 @@ void TestAudioPhase6();
 void TestShaderClock();
 void TestShaderPreprocess();
 void TestTransitionCache();
+void TestFramebufferAlloc();
 
 int main() {
     TestGraph();
@@ -34,6 +35,7 @@ int main() {
     TestShaderClock();
     TestShaderPreprocess();
     TestTransitionCache();
+    TestFramebufferAlloc();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

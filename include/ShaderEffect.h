@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Effect.h"
+#include "FramebufferAlloc.h"
 #include "ShaderClock.h"
 #include "ShaderParser.h"
 #include "ShaderStateIO.h"
@@ -129,6 +130,8 @@ private:
     GLuint m_rboID;
     int m_fboWidth;
     int m_fboHeight;
+    // Suppresses a repeat of the same failed resize until a success or a different failure.
+    FramebufferFailureNote m_fboFailure;
     std::filesystem::file_time_type m_lastWriteTime;
 
     std::string m_shaderFilePath;

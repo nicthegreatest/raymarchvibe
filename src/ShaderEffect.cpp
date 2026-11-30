@@ -105,11 +105,125 @@ ShaderEffect::ShaderEffect(const std::string& initialShaderPath, int initialWidt
     }
 }
 
+namespace {
+
+void DeleteGlTarget(GLuint fbo, GLuint texture, GLuint rbo) {
+    if (fbo != 0) glDeleteFramebuffers(1, &fbo);
+    if (texture != 0) glDeleteTextures(1, &texture);
+    if (rbo != 0) glDeleteRenderbuffers(1, &rbo);
+}
+
+std::string FramebufferStatusName(GLenum status) {
+    switch (status) {
+    case GL_FRAMEBUFFER_COMPLETE: return "GL_FRAMEBUFFER_COMPLETE";
+    case GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT: return "GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT";
+    case GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: return "GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT";
+    case GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER: return "GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER";
+    case GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER: return "GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER";
+    case GL_FRAMEBUFFER_UNSUPPORTED: return "GL_FRAMEBUFFER_UNSUPPORTED";
+    case GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE: return "GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE";
+    case GL_FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS: return "GL_FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS";
+    case GL_FRAMEBUFFER_UNDEFINED: return "GL_FRAMEBUFFER_UNDEFINED";
+    default: break;
+    }
+    std::ostringstream out;
+    out << "GL framebuffer status 0x" << std::hex << status;
+    return out.str();
+}
+
+std::string GlErrorName(GLenum error) {
+    switch (error) {
+    case GL_INVALID_ENUM: return "GL_INVALID_ENUM";
+    case GL_INVALID_VALUE: return "GL_INVALID_VALUE";
+    case GL_INVALID_OPERATION: return "GL_INVALID_OPERATION";
+    case GL_OUT_OF_MEMORY: return "GL_OUT_OF_MEMORY";
+    case GL_INVALID_FRAMEBUFFER_OPERATION: return "GL_INVALID_FRAMEBUFFER_OPERATION";
+    default: break;
+    }
+    std::ostringstream out;
+    out << "GL error 0x" << std::hex << error;
+    return out.str();
+}
+
+void DrainGlErrors() {
+    for (int i = 0; i < 32; ++i) {
+        if (glGetError() == GL_NO_ERROR)
+            return;
+    }
+}
+
+FramebufferObjects AllocateFramebufferCandidate(int width, int height) {
+    DrainGlErrors();
+    FramebufferObjects objects;
+    GLuint fbo = 0;
+    glGenFramebuffers(1, &fbo);
+    objects.fbo = fbo;
+    if (fbo == 0)
+        return objects;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    objects.colour = texture;
+    if (texture == 0)
+        return objects;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+
+    GLuint rbo = 0;
+    glGenRenderbuffers(1, &rbo);
+    objects.depthStencil = rbo;
+    if (rbo == 0)
+        return objects;
+    glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rbo);
+    return objects;
+}
+
+FramebufferCompleteness InspectFramebufferCandidate(std::uint32_t fbo, std::uint32_t colour, std::uint32_t depthStencil) {
+    (void)colour;
+    (void)depthStencil;
+    FramebufferCompleteness result;
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fbo));
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    GLenum error = GL_NO_ERROR;
+    for (int i = 0; i < 32; ++i) {
+        const GLenum next = glGetError();
+        if (next == GL_NO_ERROR)
+            break;
+        error = next;
+    }
+    if (status == GL_FRAMEBUFFER_COMPLETE && error == GL_NO_ERROR) {
+        result.complete = true;
+        return result;
+    }
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+        result.status = FramebufferStatusName(status);
+    if (error != GL_NO_ERROR) {
+        if (!result.status.empty())
+            result.status += ", ";
+        result.status += GlErrorName(error);
+    }
+    if (result.status.empty())
+        result.status = "framebuffer incomplete";
+    return result;
+}
+
+void DeleteFramebufferCandidate(std::uint32_t fbo, std::uint32_t colour, std::uint32_t depthStencil) {
+    // Drop the binding before deleting. The candidate or the retired target may be current.
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    DeleteGlTarget(static_cast<GLuint>(fbo), static_cast<GLuint>(colour), static_cast<GLuint>(depthStencil));
+}
+
+} // namespace
+
 ShaderEffect::~ShaderEffect() {
     if (m_shaderProgram != 0) glDeleteProgram(m_shaderProgram);
-    if (m_fboID != 0) glDeleteFramebuffers(1, &m_fboID);
-    if (m_fboTextureID != 0) glDeleteTextures(1, &m_fboTextureID);
-    if (m_rboID != 0) glDeleteRenderbuffers(1, &m_rboID);
+    DeleteGlTarget(m_fboID, m_fboTextureID, m_rboID);
 }
 
 GLuint ShaderEffect::GetOutputTexture() const {
@@ -117,40 +231,43 @@ GLuint ShaderEffect::GetOutputTexture() const {
 }
 
 void ShaderEffect::ResizeFrameBuffer(int width, int height) {
+    auto report = [&](const std::string& status) {
+        if (!m_fboFailure.Remember(width, height, status))
+            return;
+        std::cerr << "Framebuffer resize failed for '" << name << "' at "
+                  << width << "x" << height << ": " << status << std::endl;
+    };
+
+    // A minimized window is 0x0. Leave the last complete target and its size.
     if (width <= 0 || height <= 0) {
-        std::cerr << "ShaderEffect::ResizeFrameBuffer error: Invalid dimensions (" << width << "x" << height << ") for " << name << std::endl;
+        report("invalid size");
         return;
     }
-    m_fboWidth = width;
-    m_fboHeight = height;
 
-    if (m_fboID != 0) glDeleteFramebuffers(1, &m_fboID);
-    if (m_fboTextureID != 0) glDeleteTextures(1, &m_fboTextureID);
-    if (m_rboID != 0) glDeleteRenderbuffers(1, &m_rboID);
+    FramebufferTarget current;
+    current.fbo = m_fboID;
+    current.colour = m_fboTextureID;
+    current.depthStencil = m_rboID;
+    current.width = m_fboWidth;
+    current.height = m_fboHeight;
+    current.complete = m_fboID != 0 && m_fboTextureID != 0 && m_rboID != 0;
 
-    glGenFramebuffers(1, &m_fboID);
-    glBindFramebuffer(GL_FRAMEBUFFER, m_fboID);
+    const FramebufferResizeResult result = ResizeTarget(
+        current, width, height,
+        AllocateFramebufferCandidate,
+        InspectFramebufferCandidate,
+        DeleteFramebufferCandidate);
 
-    glGenTextures(1, &m_fboTextureID);
-    glBindTexture(GL_TEXTURE_2D, m_fboTextureID);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_fboWidth, m_fboHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_fboTextureID, 0);
+    m_fboID = static_cast<GLuint>(result.target.fbo);
+    m_fboTextureID = static_cast<GLuint>(result.target.colour);
+    m_rboID = static_cast<GLuint>(result.target.depthStencil);
+    m_fboWidth = result.target.width;
+    m_fboHeight = result.target.height;
 
-    glGenRenderbuffers(1, &m_rboID);
-    glBindRenderbuffer(GL_RENDERBUFFER, m_rboID);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, m_fboWidth, m_fboHeight);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_rboID);
-
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        std::cerr << "ERROR::FRAMEBUFFER:: Framebuffer for " << name << " is not complete!" << std::endl;
-        m_fboID = 0;
-        m_fboTextureID = 0;
-        m_rboID = 0;
-    } else {
-        std::cout << "SUCCESS::FRAMEBUFFER:: Framebuffer for '" << name << "' (ID: " << m_fboID << ") is complete. Texture ID: " << m_fboTextureID << std::endl;
-    }
+    if (result.ok)
+        m_fboFailure.Clear();
+    else if (!result.error.empty())
+        report(result.error);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }

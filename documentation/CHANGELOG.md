@@ -13,6 +13,9 @@
 - `GEMINI.md` (content moved into `AGENTS.md` and the shader docs) and `MORPHING_PARTICLES_PALETTE_FIX.md` (its palette rules are now in `SHADERS.md` 4.3). The originals are kept in `backups/docs-2026-10-24/`.
 
 ### Fixed
+- **Failed framebuffer resize:** A window or node resize that cannot allocate a framebuffer keeps the last good picture. Minimizing the window to 0×0 leaves that picture in place. The objects from the failed attempt are deleted, so trying again does not leak and can succeed.
+- **Resize during a blend:** The blend is cancelled before node framebuffers are replaced, so it cannot keep a texture that the resize deleted.
+- **Recording size:** A take still captures at the size it started with. Resizing the window does not change that.
 - **Edited transition shaders:** Once a transition shader has been compiled, editing the file and selecting a node again keeps the old blend. "Reload transition shaders" in the Transition panel picks up the edit. The next blend then uses the new shader.
 - **Bad transition reload:** A reload that fails to compile keeps the last blend that worked. If there was none, the change cuts. Reloading again with a shader that compiles recovers.
 - **Blend already on screen:** A blend that has already started keeps its program until it finishes or is cancelled. The next blend uses the reloaded shader. Renaming a custom transition file still does not follow the saved name, and that selection falls back to Cut. A transition vertex shader that failed at startup still needs a restart.

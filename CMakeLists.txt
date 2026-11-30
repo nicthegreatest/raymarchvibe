@@ -350,6 +350,7 @@ add_executable(RaymarchVibe
   src/TimelineModel.cpp
   src/PopupTarget.cpp
   src/ShaderEffect.cpp
+  src/FramebufferAlloc.cpp
   src/ShaderClock.cpp
   src/ShaderPreprocess.cpp
   src/ShaderParser.cpp
@@ -476,6 +477,7 @@ add_executable(RaymarchVibeTests
   tests/test_shader_clock.cpp
   tests/test_shader_preprocess.cpp
   tests/test_transition_cache.cpp
+  tests/test_framebuffer_alloc.cpp
   tests/output_node_ui_stub.cpp
   src/InputOwnership.cpp
   src/TimelineModel.cpp
@@ -501,6 +503,7 @@ add_executable(RaymarchVibeTests
   src/OfflineClock.cpp
   src/ShaderClock.cpp
   src/TransitionCache.cpp
+  src/FramebufferAlloc.cpp
   src/RecorderErrorState.cpp
 )
 
