@@ -6,6 +6,7 @@
 #include "ShaderParser.h"
 #include "ShaderStateIO.h"
 #include "SliderGroups.h"
+#include "SliderKeybinds.h"
 #include "ColorPaletteGenerator.h"
 #include <cstdint>
 #include <map>
@@ -88,6 +89,13 @@ public:
     // Scene generation seen by the palette popup. A reload passes a new epoch.
     void SetInterfaceEpoch(uint64_t epoch) { m_interfaceEpoch = epoch; }
 
+    // The Perform panel and the main loop share one bind session and one status line.
+    static void SetPerformBindUi(BindSession* session, std::string* status);
+    void RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool textInput,
+        bool (*keyDown)(int key, void* user), void* user, std::string& status);
+    const SliderKeybindTable& Keybinds() const { return m_keybinds; }
+    SliderKeybindTable& Keybinds() { return m_keybinds; }
+
     static void InitializeDummyTexture();
 
 private:
@@ -112,6 +120,9 @@ private:
     bool EditColorValue(ShaderToyUniformControl& control, const std::string& imguiLabel, int components, float itemWidth);
     void DrawLockButton(const std::string& uniformName);
     void DrawResetButton(ShaderToyUniformControl& control);
+    void DrawBindButton(const ShaderToyUniformControl& control);
+    std::string BindCaption(const ShaderToyUniformControl& control) const;
+    void SyncKeybindsToControls();
     void RebuildPaletteFromBase(ShaderToyUniformControl& control);
     void RenderDefineControlsUI();
     void RenderConstControlsUI();
@@ -213,7 +224,20 @@ private:
     SliderLockSet m_sliderLocks;
     std::map<std::string, SliderValueState> m_declaredDefaults;
     bool m_performWheelClaimed = false;
+    // Saved on the effect as a sibling "keybinds" object. Not part of control_state.
+    SliderKeybindTable m_keybinds;
+    nlohmann::json m_pendingKeybinds;
+    std::map<std::string, float> m_intRampAccum;
+    // Last wheel component. Missing means the keyboard ramps the first component. -1 means every component.
+    std::map<std::string, int> m_vecRampComponent;
+    struct BoolKeyHold {
+        bool down = false;
+        bool up = false;
+    };
+    std::map<std::string, BoolKeyHold> m_boolHold;
 
     static GLuint s_dummyTexture;
     static ShaderPinUnlinkFn s_pinUnlink;
+    static BindSession* s_bindSession;
+    static std::string* s_bindStatus;
 };

@@ -22,6 +22,8 @@
 // Define the static member
 GLuint ShaderEffect::s_dummyTexture = 0;
 ShaderEffect::ShaderPinUnlinkFn ShaderEffect::s_pinUnlink = nullptr;
+BindSession* ShaderEffect::s_bindSession = nullptr;
+std::string* ShaderEffect::s_bindStatus = nullptr;
 
 namespace {
 
@@ -794,10 +796,26 @@ int ClampedHarmony(int harmony) {
     return harmony;
 }
 
-float ValueRowWidth() {
+float BindControlWidth(const std::string& caption) {
+    const float height = ImGui::GetFrameHeight();
+    const float text = ImGui::CalcTextSize(caption.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    return std::max(height, text);
+}
+
+float ValueRowWidth(float bindWidth) {
     const float button = ImGui::GetFrameHeight();
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
-    return std::max(1.0f, ImGui::GetContentRegionAvail().x - 2.0f * button - 2.0f * gap);
+    return std::max(1.0f, ImGui::GetContentRegionAvail().x - 2.0f * button - bindWidth - 3.0f * gap);
+}
+
+std::string JoinRampNumbers(const float* values, int count) {
+    std::string text;
+    for (int index = 0; index < count; ++index) {
+        if (index > 0)
+            text += ", ";
+        text += FormatRampNumber(values[index]);
+    }
+    return text;
 }
 
 int ComponentUnderItem(int count) {
@@ -940,6 +958,8 @@ void ShaderEffect::HandleUniformHover(ShaderToyUniformControl& control, bool hov
         const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
         float* values = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
         NudgeFloatComponents(values, count, color ? -1 : componentIndex, minValue, maxValue, modifier, notches);
+        // Colour editors nudge every channel, so the keyboard keeps that as "all" (-1).
+        m_vecRampComponent[control.name] = color ? -1 : componentIndex;
         if (control.isPalette && control.paletteMode == 1)
             RebuildPaletteFromBase(control);
     }
@@ -972,6 +992,159 @@ void ShaderEffect::DrawResetButton(ShaderToyUniformControl& control) {
         ImGui::SetTooltip("Reset to the shader default");
 }
 
+void ShaderEffect::SetPerformBindUi(BindSession* session, std::string* status) {
+    s_bindSession = session;
+    s_bindStatus = status;
+}
+
+std::string ShaderEffect::BindCaption(const ShaderToyUniformControl& control) const {
+    if (s_bindSession != nullptr && s_bindSession->Listening() && s_bindSession->NodeId() == id && s_bindSession->UniformName() == control.name)
+        return "...";
+    const std::optional<SliderKeyPair> pair = m_keybinds.Find(id, control.name);
+    if (!pair.has_value())
+        return "B";
+    return KeyToken(pair->down) + " / " + KeyToken(pair->up);
+}
+
+void ShaderEffect::DrawBindButton(const ShaderToyUniformControl& control) {
+    const std::string caption = BindCaption(control);
+    const float height = ImGui::GetFrameHeight();
+    const float width = BindControlWidth(caption);
+    const bool listening = caption == "...";
+    if (listening) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    }
+    const std::string button = caption + "###bind";
+    const bool clicked = ImGui::Button(button.c_str(), ImVec2(width, height));
+    if (listening)
+        ImGui::PopStyleColor(2);
+
+    const std::string label = control.metadata.value("label", control.name);
+    if (s_bindSession != nullptr && s_bindStatus != nullptr) {
+        if (clicked)
+            *s_bindStatus = s_bindSession->Begin(id, control.name, label);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            *s_bindStatus = s_bindSession->UseNextPair(id, control.name, label, m_keybinds);
+    }
+    if (ImGui::IsItemHovered()) {
+        const std::optional<KeyPair> next = NextSuggestedPair(m_keybinds, id);
+        std::string tip = "Bind two keys. Click, press the down key, then the up key. Esc cancels.";
+        if (next.has_value())
+            tip += " Right-click to use " + KeyToken(next->down) + " / " + KeyToken(next->up) + ".";
+        else
+            tip += " The suggested pairs are in use. Press any two free keys.";
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+}
+
+void ShaderEffect::SyncKeybindsToControls() {
+    std::vector<std::string> names;
+    names.reserve(m_shadertoyUniformControls.size());
+    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls)
+        names.push_back(control.name);
+    if (!m_pendingKeybinds.is_null()) {
+        LoadKeybindsFromJson(m_keybinds, id, m_pendingKeybinds, names);
+        m_pendingKeybinds = nullptr;
+    }
+    m_keybinds.Retain(id, names);
+
+    const auto dropMissing = [&](auto& memory) {
+        for (auto it = memory.begin(); it != memory.end();) {
+            bool live = false;
+            for (const std::string& name : names) {
+                if (name == it->first) {
+                    live = true;
+                    break;
+                }
+            }
+            if (!live)
+                it = memory.erase(it);
+            else
+                ++it;
+        }
+    };
+    dropMissing(m_intRampAccum);
+    dropMissing(m_vecRampComponent);
+    dropMissing(m_boolHold);
+}
+
+void ShaderEffect::RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool textInput,
+    bool (*keyDown)(int key, void* user), void* user, std::string& status) {
+    if (keyDown == nullptr)
+        return;
+    const NudgeModifier modifier = NudgeModifierFromKeys(shift, ctrl);
+    for (ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+        const std::optional<SliderKeyPair> pair = m_keybinds.Find(id, control.name);
+        if (!pair.has_value())
+            continue;
+        const std::string label = control.metadata.value("label", control.name);
+        m_keybinds.SetDisplayName(id, control.name, label);
+        const bool downHeld = keyDown(pair->down, user);
+        const bool upHeld = keyDown(pair->up, user);
+        const bool locked = m_sliderLocks.IsLocked(id, control.name);
+
+        if (control.glslType == "bool") {
+            // A press sets the checkbox. Down is off, up is on. Holding does not repeat.
+            BoolKeyHold& hold = m_boolHold[control.name];
+            const bool downEdge = downHeld && !hold.down;
+            const bool upEdge = upHeld && !hold.up;
+            hold.down = downHeld;
+            hold.up = upHeld;
+            if (locked || textInput)
+                continue;
+            BoolKeyPress press = BoolKeyPress::None;
+            if (downEdge && upEdge)
+                press = BoolKeyPress::Both;
+            else if (upEdge)
+                press = BoolKeyPress::Up;
+            else if (downEdge)
+                press = BoolKeyPress::Down;
+            if (press == BoolKeyPress::None)
+                continue;
+            control.bValue = ApplyBoolPress(control.bValue, press);
+            const int key = (press == BoolKeyPress::Down) ? pair->down : pair->up;
+            status = FormatMovedStatus(label, control.bValue ? "on" : "off", key);
+            continue;
+        }
+
+        if (locked || textInput || downHeld == upHeld)
+            continue;
+        const int direction = upHeld ? 1 : -1;
+        const int key = upHeld ? pair->up : pair->down;
+
+        if (control.glslType == "float") {
+            const float minValue = control.metadata.value("min", 0.0f);
+            const float maxValue = control.metadata.value("max", 1.0f);
+            const FloatRamp ramp = RampFloat(control.fValue, minValue, maxValue, modifier, direction, deltaTime, false, false);
+            control.fValue = ramp.value;
+            status = FormatMovedStatus(label, FormatRampNumber(control.fValue), key);
+        } else if (control.glslType == "int") {
+            const int minValue = control.metadata.value("min", 0);
+            const int maxValue = control.metadata.value("max", 100);
+            float& accumulated = m_intRampAccum[control.name];
+            const IntRamp ramp = RampInt(control.iValue, minValue, maxValue, modifier, direction, deltaTime, accumulated, false, false);
+            control.iValue = ramp.value;
+            accumulated = ramp.accumulated;
+            status = FormatMovedStatus(label, std::to_string(control.iValue), key);
+        } else if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
+            const bool color = control.isColor;
+            const float minValue = color ? 0.0f : control.metadata.value("min", 0.0f);
+            const float maxValue = color ? 1.0f : control.metadata.value("max", 1.0f);
+            const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
+            float* values = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
+            const auto remembered = m_vecRampComponent.find(control.name);
+            int component = RampComponentToUse(remembered != m_vecRampComponent.end(), remembered == m_vecRampComponent.end() ? 0 : remembered->second);
+            if (component >= count)
+                component = 0;
+            const ComponentRamp ramp = RampFloatComponents(values, count, component, minValue, maxValue, modifier, direction, deltaTime, false, false);
+            if (ramp.changed && control.isPalette && control.paletteMode == 1)
+                RebuildPaletteFromBase(control);
+            status = FormatMovedStatus(label, JoinRampNumbers(values, count), key);
+        }
+    }
+}
+
 bool ShaderEffect::EditColorValue(ShaderToyUniformControl& control, const std::string& imguiLabel, int components, float itemWidth) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float used = itemWidth > 0.0f ? itemWidth : ImGui::CalcItemWidth();
@@ -992,7 +1165,7 @@ bool ShaderEffect::EditColorValue(ShaderToyUniformControl& control, const std::s
 void ShaderEffect::RenderScalarRow(ShaderToyUniformControl& control) {
     const bool locked = m_sliderLocks.IsLocked(id, control.name);
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
-    const float width = ValueRowWidth();
+    const float width = ValueRowWidth(BindControlWidth(BindCaption(control)));
     const std::string valueLabel = WidgetLabel("", "value");
     const float step = control.metadata.value("step", 0.01f);
 
@@ -1033,10 +1206,13 @@ void ShaderEffect::RenderScalarRow(ShaderToyUniformControl& control) {
     DrawLockButton(control.name);
     ImGui::SameLine(0.0f, gap);
     DrawResetButton(control);
+    ImGui::SameLine(0.0f, gap);
+    DrawBindButton(control);
 }
 
 void ShaderEffect::RenderOneParsedUniform(ShaderToyUniformControl& control) {
     const std::string label = control.metadata.value("label", control.name);
+    m_keybinds.SetDisplayName(id, control.name, label);
     ImGui::PushID(control.name.c_str());
     if (control.isColor && (control.glslType == "vec3" || control.glslType == "vec4")) {
         const int components = control.glslType == "vec4" ? 4 : 3;
@@ -1189,13 +1365,15 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
         const bool locked = m_sliderLocks.IsLocked(id, control.name);
         if (locked)
             ImGui::BeginDisabled();
-        EditColorValue(control, WidgetLabel("", "color"), components, ValueRowWidth());
+        EditColorValue(control, WidgetLabel("", "color"), components, ValueRowWidth(BindControlWidth(BindCaption(control))));
         if (locked)
             ImGui::EndDisabled();
         ImGui::SameLine(0.0f, gap);
         DrawLockButton(control.name);
         ImGui::SameLine(0.0f, gap);
         DrawResetButton(control);
+        ImGui::SameLine(0.0f, gap);
+        DrawBindButton(control);
         return;
     }
 
@@ -1209,6 +1387,8 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
     DrawLockButton(control.name);
     ImGui::SameLine();
     DrawResetButton(control);
+    ImGui::SameLine();
+    DrawBindButton(control);
 
     if (expanded) {
         const bool lockBody = m_sliderLocks.IsLocked(id, control.name);
@@ -1696,6 +1876,8 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
     const GLuint previousProgram = m_shaderProgram;
     const GLuint newProgram = static_cast<GLuint>(result.live.programHandle);
     const nlohmann::json previousLegacy = m_deserialized_controls;
+    const SliderKeybindTable previousKeybinds = m_keybinds;
+    const nlohmann::json previousPendingKeybinds = m_pendingKeybinds;
 
     m_shaderSourceCode = result.live.source;
     m_isShadertoyMode = result.live.shadertoyMode;
@@ -1736,6 +1918,8 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
         m_inputs = previousInputs;
         m_shaderProgram = previousProgram;
         m_deserialized_controls = previousLegacy;
+        m_keybinds = previousKeybinds;
+        m_pendingKeybinds = previousPendingKeybinds;
         if (newProgram != 0 && newProgram != previousProgram)
             glDeleteProgram(newProgram);
         m_compileErrorLog = "Shader apply failed while reading controls.";
@@ -1796,6 +1980,7 @@ void ShaderEffect::ParseShaderControls() {
     m_uniformWarnings = m_shaderParser.GetUniformWarnings();
     RememberDeclaredDefaults();
     RetainSliderLocks();
+    SyncKeybindsToControls();
 
     // ===================== PALETTE CONTROL SUMMARY =====================
     // Log palette control summary once per shader load (not on every UI render)
@@ -1920,6 +2105,9 @@ nlohmann::json ShaderEffect::Serialize() const {
     }
     j["control_values"] = uniform_values;
     j["control_state"] = ControlsToJson(ExportControls());
+    const nlohmann::json keybinds = KeybindsToJson(m_keybinds, id);
+    if (!keybinds.empty())
+        j["keybinds"] = keybinds;
 
     // Serialize input connections
     nlohmann::json input_ids = nlohmann::json::array();
@@ -1959,6 +2147,10 @@ void ShaderEffect::Deserialize(const nlohmann::json& data) {
 
     m_carryAfterParse.clear();
     m_deserialized_controls = nlohmann::json();
+    m_keybinds = SliderKeybindTable{};
+    m_pendingKeybinds = nullptr;
+    if (data.contains("keybinds"))
+        m_pendingKeybinds = data["keybinds"];
     if (fields.hasControlState) {
         m_carryAfterParse = fields.controls;
     } else if (fields.hasLegacyControls) {
@@ -2045,6 +2237,11 @@ std::unique_ptr<Effect> ShaderEffect::Clone() const {
     newEffect->m_snapshotSource = plan.appliedSource;
     newEffect->m_hasSnapshot = !plan.appliedSource.empty();
     newEffect->m_carryAfterParse = plan.values;
+    const nlohmann::json copiedBinds = KeybindsToJson(m_keybinds, id);
+    if (!copiedBinds.empty())
+        newEffect->m_pendingKeybinds = copiedBinds;
+    else if (!m_pendingKeybinds.is_null())
+        newEffect->m_pendingKeybinds = m_pendingKeybinds;
     newEffect->m_colorCycleState = this->m_colorCycleState;
     newEffect->transitionIn = this->transitionIn;
     return newEffect;

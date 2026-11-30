@@ -310,7 +310,9 @@ uniform int u_count = 5; // {"widget":"slider", "min":1, "max":20}
 
 The Perform panel sorts these controls into Colour, Motion, Audio, Quality, and Other. A section with no controls is hidden. Add an optional `"group"` key to the same comment to choose the section: `Colour` (or `Color`), `Motion`, `Audio`, `Quality`, or `Other`. The match ignores case and surrounding spaces. Any other word is ignored, and the panel guesses from the name and the label: colour words first, then audio, then motion, then quality.
 
-Hover an unlocked slider and roll the wheel to nudge it. Shift is a fine step (0.1% of the range), Ctrl is a coarse step (10%). An integer moves by 1, or by 10 with Ctrl. `step` does not change the wheel. The L button locks that slider for this node until you quit. A locked slider ignores the drag and the wheel, and the lock is not saved in the scene. Right-click the slider, or the R button, puts that one control back to the default written in the shader.
+Hover an unlocked slider and roll the wheel to nudge it. Shift is a fine step (0.1% of the range), Ctrl is a coarse step (10%). An integer moves by 1, or by 10 with Ctrl. `step` does not change the wheel. The L button locks that slider for this node until you quit. A locked slider ignores the drag, the wheel, and its keys. The lock is not saved in the scene. Right-click the slider, or the R button, puts that one control back to the default written in the shader.
+
+The B button binds two keys. Click it, press the down key, then the up key. Esc cancels. Right-click B uses the next free pair of Q/E, R/F, T/G, Y/H, and U/J. Holding a bound key moves the control across its range in about 3 seconds. Shift is ten times slower and Ctrl is four times faster. An integer moves in whole steps (Ctrl steps by 10). A bool's down key turns it off and its up key turns it on. A colour or vector moves the channel last nudged by the wheel, or the first channel if the wheel has not touched it. The pairs are saved in the scene on that shader. W, A, S, and D are not used, so they stay free for the camera.
 
 #### Color Picker (`"widget":"color"`)
 - **Applicable types:** `vec3`, `vec4`

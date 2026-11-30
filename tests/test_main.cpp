@@ -20,6 +20,7 @@ void TestTransitionCache();
 void TestFramebufferAlloc();
 void TestPerformLayout();
 void TestSliderGroups();
+void TestSliderKeybinds();
 
 int main() {
     TestGraph();
@@ -40,6 +41,7 @@ int main() {
     TestFramebufferAlloc();
     TestPerformLayout();
     TestSliderGroups();
+    TestSliderKeybinds();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

@@ -8,6 +8,10 @@ void PerformLayout::ToggleHelp() {
     m_helpVisible = !m_helpVisible;
 }
 
+void PerformLayout::ToggleKeyMap() {
+    m_keyMapVisible = !m_keyMapVisible;
+}
+
 void PerformLayout::SetPerformVisible(bool visible) {
     m_performVisible = visible;
 }
@@ -18,6 +22,10 @@ void PerformLayout::SetGraphVisible(bool visible) {
 
 void PerformLayout::SetHelpVisible(bool visible) {
     m_helpVisible = visible;
+}
+
+void PerformLayout::SetKeyMapVisible(bool visible) {
+    m_keyMapVisible = visible;
 }
 
 void PerformLayout::CloseGraph() {

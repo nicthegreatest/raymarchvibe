@@ -78,7 +78,7 @@ static const std::string PASSTHROUGH_EFFECT_NAME = "Passthrough (Final Output)";
 
 // --- Forward Declarations ---
 void framebuffer_size_callback(GLFWwindow* window, int width, int height);
-void processInput(GLFWwindow *window);
+void processInput(GLFWwindow *window, float deltaTime);
 void mouse_cursor_position_callback(GLFWwindow* window, double xpos, double ypos);
 void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
@@ -97,6 +97,7 @@ void RenderEffectPropertiesWindow();
 void RenderTimelineWindow();
 void RenderGraphWindow();
 void RenderHelpWindow();
+void RenderKeyboardMap();
 void RenderConsoleWindow();
 void RenderAudioReactivityWindow();
 void RenderShadertoyWindow();
@@ -227,10 +228,37 @@ static double g_recordingTimeOrigin = 0.0;
 static double g_recordingTimeAccum = 0.0;
 static int g_recordingTicks = -1;
 
-// Window visibility flags. Perform is the right-hand panel. Graph and Help
-// live on PerformLayout (F2 and F6). Shader Editor and Console start closed
-// so the picture fills the window; both stay in the View menu.
+// Window visibility flags. Perform is the right-hand panel. Graph, Help, and the
+// keyboard map live on PerformLayout (F2, F6, and F7). Shader Editor and Console
+// start closed so the picture fills the window; both stay in the View menu.
 static PerformLayout g_performLayout;
+static BindSession g_bindSession;
+static std::string g_performKeyStatus;
+static bool g_escapeConsumedByBind = false;
+
+static_assert(kBindKeySpace == GLFW_KEY_SPACE, "bind key codes must match GLFW");
+static_assert(kBindKeyEscape == GLFW_KEY_ESCAPE, "bind key codes must match GLFW");
+static_assert(kBindKeyEnter == GLFW_KEY_ENTER, "bind key codes must match GLFW");
+static_assert(kBindKeyTab == GLFW_KEY_TAB, "bind key codes must match GLFW");
+static_assert(kBindKeyBackspace == GLFW_KEY_BACKSPACE, "bind key codes must match GLFW");
+static_assert(kBindKeyDelete == GLFW_KEY_DELETE, "bind key codes must match GLFW");
+static_assert(kBindKeyF1 == GLFW_KEY_F1, "bind key codes must match GLFW");
+static_assert(kBindKeyF2 == GLFW_KEY_F2, "bind key codes must match GLFW");
+static_assert(kBindKeyF7 == GLFW_KEY_F7, "bind key codes must match GLFW");
+static_assert(kBindKeyF11 == GLFW_KEY_F11, "bind key codes must match GLFW");
+static_assert(kBindKeyF12 == GLFW_KEY_F12, "bind key codes must match GLFW");
+static_assert(kBindKeyLeftShift == GLFW_KEY_LEFT_SHIFT, "bind key codes must match GLFW");
+static_assert(kBindKeyLeftControl == GLFW_KEY_LEFT_CONTROL, "bind key codes must match GLFW");
+static_assert(kBindKeyLeftAlt == GLFW_KEY_LEFT_ALT, "bind key codes must match GLFW");
+static_assert(kBindKeyLeftSuper == GLFW_KEY_LEFT_SUPER, "bind key codes must match GLFW");
+static_assert(kBindKeyRightShift == GLFW_KEY_RIGHT_SHIFT, "bind key codes must match GLFW");
+static_assert(kBindKeyRightControl == GLFW_KEY_RIGHT_CONTROL, "bind key codes must match GLFW");
+static_assert(kBindKeyRightAlt == GLFW_KEY_RIGHT_ALT, "bind key codes must match GLFW");
+static_assert(kBindKeyRightSuper == GLFW_KEY_RIGHT_SUPER, "bind key codes must match GLFW");
+static_assert(kBindKeyA == GLFW_KEY_A, "bind key codes must match GLFW");
+static_assert(kBindKeyZ == GLFW_KEY_Z, "bind key codes must match GLFW");
+static_assert(static_cast<int>('Q') == GLFW_KEY_Q, "letter binds must match GLFW");
+static_assert(static_cast<int>('E') == GLFW_KEY_E, "letter binds must match GLFW");
 static bool g_showShaderEditorWindow = false;
 static bool g_showConsoleWindow = false;
 // static bool g_showRenderViewWindow = true; // Render View is not a typical window, handled by main loop's final render pass.
@@ -1084,6 +1112,9 @@ void RenderMenuBar() {
         bool helpOpen = g_performLayout.HelpVisible();
         if (ImGui::MenuItem("Help (F6)", "F6", &helpOpen))
             g_performLayout.SetHelpVisible(helpOpen);
+        bool keyMapOpen = g_performLayout.KeyMapVisible();
+        if (ImGui::MenuItem("Keyboard Map (F7)", "F7", &keyMapOpen))
+            g_performLayout.SetKeyMapVisible(keyMapOpen);
 
         ImGui::EndMainMenuBar();
     }
@@ -1785,6 +1816,9 @@ void RenderPerformPanel() {
         return;
     }
 
+    const float footer = ImGui::GetFrameHeightWithSpacing();
+    ImGui::BeginChild("##performbody", ImVec2(0.0f, -footer), false);
+
     if (ImGui::Button("?"))
         g_performLayout.ToggleHelp();
     if (ImGui::IsItemHovered())
@@ -1812,6 +1846,10 @@ void RenderPerformPanel() {
         ImGui::PopID();
     }
 
+    ImGui::EndChild();
+    const char* statusLine = g_performKeyStatus.empty() ? " " : g_performKeyStatus.c_str();
+    ImGui::TextUnformatted(statusLine);
+
     ImGui::End();
     if (!open)
         g_performLayout.SetPerformVisible(false);
@@ -1836,9 +1874,14 @@ void RenderHelpWindow() {
     ImGui::BulletText("F4: FPS meter");
     ImGui::BulletText("F5: Refresh the shader, when the Shader Editor is focused");
     ImGui::BulletText("F6: Show or hide this Help");
+    ImGui::BulletText("F7: Show or hide the keyboard map for the active shader");
     ImGui::BulletText("Space: Show or hide the interface");
     ImGui::BulletText("Shift+click a node: Cut (instant switch)");
     ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse), right-click resets, L locks");
+    ImGui::BulletText("B binds two keys. Click B, press the down key, then the up key. Esc cancels. Right-click B uses the next free pair: Q/E, R/F, T/G, Y/H, U/J");
+    ImGui::BulletText("Hold a bound key to move that slider. A full range takes about 3 seconds. Shift is 10x slower, Ctrl is 4x faster. Ctrl wins if both are held");
+    ImGui::BulletText("A locked slider ignores its keys. Typing in a text field does not move sliders or finish a bind");
+    ImGui::BulletText("W, A, S, and D are reserved for the camera. F1-F7, F11, F12, Space, and Escape are reserved too");
     ImGui::Separator();
     ImGui::TextUnformatted("Graph");
     ImGui::TextWrapped("Right-click the canvas to add a node.");
@@ -1851,6 +1894,39 @@ void RenderHelpWindow() {
     ImGui::End();
     if (!open)
         g_performLayout.SetHelpVisible(false);
+}
+
+void RenderKeyboardMap() {
+    if (!g_performLayout.KeyMapVisible())
+        return;
+
+    ImGui::SetNextWindowSize(ImVec2(320, 280), ImGuiCond_FirstUseEver);
+    bool open = true;
+    if (!ImGui::Begin("Keyboard Map", &open)) {
+        ImGui::End();
+        if (!open)
+            g_performLayout.SetKeyMapVisible(false);
+        return;
+    }
+
+    Effect* effect = FindEffectById(g_performLayout.ActiveNodeId());
+    auto* shader = dynamic_cast<ShaderEffect*>(effect);
+    if (shader == nullptr) {
+        ImGui::TextWrapped("No shader selected.");
+    } else {
+        ImGui::TextWrapped("%s", shader->GetEffectName().c_str());
+        const std::vector<KeybindRow> rows = shader->Keybinds().Rows(shader->id);
+        if (rows.empty()) {
+            ImGui::TextDisabled("No keys bound.");
+        } else {
+            for (const KeybindRow& row : rows)
+                ImGui::BulletText("%s    %s / %s", row.displayName.c_str(), KeyToken(row.down).c_str(), KeyToken(row.up).c_str());
+        }
+    }
+
+    ImGui::End();
+    if (!open)
+        g_performLayout.SetKeyMapVisible(false);
 }
 
 void RenderConsoleWindow() {
@@ -3443,6 +3519,7 @@ int main(int argc, char** argv) {
     SetPendingTextureOpener([](int nodeId, int pin) {
         g_editorSession.OpenLoadTexture(nodeId, pin, g_sceneEpoch.current);
     });
+    ShaderEffect::SetPerformBindUi(&g_bindSession, &g_performKeyStatus);
 
     float deltaTime = 0.0f, lastFrameTime = 0.0f;
     // static bool first_time_docking = true; // Unused variable
@@ -3710,7 +3787,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        processInput(window);
+        processInput(window, deltaTime);
 
         std::vector<Effect*> activeEffects;
         if (g_timelineState.isEnabled) {
@@ -3799,6 +3876,7 @@ int main(int argc, char** argv) {
             if (g_showShadertoyWindow) RenderShadertoyWindow();
             if (g_showFpsMeter) RenderFpsMeter();
             if (g_performLayout.HelpVisible()) RenderHelpWindow();
+            RenderKeyboardMap();
             RenderCameraHelpText();
         }
         RenderHotReloadPrompt();
@@ -3889,13 +3967,70 @@ int main(int argc, char** argv) {
     return 0;
 }
 
+namespace {
+
+struct GlfwKeyQuery {
+    GLFWwindow* window = nullptr;
+};
+
+bool GlfwKeyIsDown(int key, void* user) {
+    const GlfwKeyQuery* query = static_cast<const GlfwKeyQuery*>(user);
+    if (query == nullptr || query->window == nullptr || key < 0)
+        return false;
+    return glfwGetKey(query->window, key) == GLFW_PRESS;
+}
+
+void PollBindListen(GLFWwindow* window, bool textInput, bool& committedThisFrame) {
+    static bool wasDown[GLFW_KEY_LAST + 1] = {};
+    ShaderEffect* target = nullptr;
+    if (g_bindSession.Listening()) {
+        target = dynamic_cast<ShaderEffect*>(FindEffectById(g_bindSession.NodeId()));
+        if (target == nullptr)
+            g_performKeyStatus = g_bindSession.Cancel();
+    }
+    for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key) {
+        const bool down = glfwGetKey(window, key) == GLFW_PRESS;
+        const bool pressed = down && !wasDown[key];
+        wasDown[key] = down;
+        if (!pressed || key == GLFW_KEY_ESCAPE || textInput || target == nullptr || !g_bindSession.Listening())
+            continue;
+        const BindOffer offer = g_bindSession.OnKeyPress(key, target->Keybinds());
+        if (!offer.status.empty())
+            g_performKeyStatus = offer.status;
+        if (offer.committed)
+            committedThisFrame = true;
+    }
+}
+
+void RampActiveShader(GLFWwindow* window, float deltaTime, bool textInput) {
+    auto* shader = dynamic_cast<ShaderEffect*>(FindEffectById(g_performLayout.ActiveNodeId()));
+    if (shader == nullptr)
+        return;
+    const bool shift = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
+        || glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+    const bool ctrl = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS
+        || glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+    GlfwKeyQuery query;
+    query.window = window;
+    shader->RampHeldKeys(deltaTime, shift, ctrl, textInput, GlfwKeyIsDown, &query, g_performKeyStatus);
+}
+
+} // namespace
+
 // All callbacks and other helpers here
-void processInput(GLFWwindow *window) {
-    // Escape still closes the window while a text field is focused. That is unchanged.
-    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+void processInput(GLFWwindow *window, float deltaTime) {
+    const bool textInput = ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput;
+    // Escape still closes the window while a text field is focused.
+    // During a bind it cancels the bind instead, including for the rest of that hold.
+    const bool escapeDown = glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS;
+    if (!escapeDown)
+        g_escapeConsumedByBind = false;
+    else if (g_bindSession.Listening()) {
+        g_performKeyStatus = g_bindSession.Cancel();
+        g_escapeConsumedByBind = true;
+    } else if (!g_escapeConsumedByBind)
         glfwSetWindowShouldClose(window, true);
 
-    const bool textInput = ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput;
     static KeyLatch spaceLatch;
     if (spaceLatch.Poll(glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS,
                         ShortcutAllowed(ShortcutKey::Space, textInput, false)))
@@ -3929,6 +4064,18 @@ void processInput(GLFWwindow *window) {
     if (f6Latch.Poll(glfwGetKey(window, GLFW_KEY_F6) == GLFW_PRESS,
                      ShortcutAllowed(ShortcutKey::F6, textInput, false)))
         g_performLayout.ToggleHelp();
+
+    static KeyLatch f7Latch;
+    if (f7Latch.Poll(glfwGetKey(window, GLFW_KEY_F7) == GLFW_PRESS,
+                     ShortcutAllowed(ShortcutKey::F7, textInput, false)))
+        g_performLayout.ToggleKeyMap();
+
+    bool committedThisFrame = false;
+    PollBindListen(window, textInput, committedThisFrame);
+    // A key that just finished a bind does not also ramp on that same frame.
+    // Ramp stays off for the whole listen, so a refused key does not move another slider.
+    if (!g_bindSession.Listening() && !committedThisFrame)
+        RampActiveShader(window, deltaTime, textInput);
 }
 void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
     (void)window;

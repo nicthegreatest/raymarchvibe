@@ -349,6 +349,7 @@ add_executable(RaymarchVibe
   src/InputOwnership.cpp
   src/PerformLayout.cpp
   src/SliderGroups.cpp
+  src/SliderKeybinds.cpp
   src/TimelineModel.cpp
   src/PopupTarget.cpp
   src/ShaderEffect.cpp
@@ -482,10 +483,12 @@ add_executable(RaymarchVibeTests
   tests/test_framebuffer_alloc.cpp
   tests/test_perform_layout.cpp
   tests/test_slider_groups.cpp
+  tests/test_slider_keybinds.cpp
   tests/output_node_ui_stub.cpp
   src/InputOwnership.cpp
   src/PerformLayout.cpp
   src/SliderGroups.cpp
+  src/SliderKeybinds.cpp
   src/TimelineModel.cpp
   src/PopupTarget.cpp
   src/Utils.cpp
