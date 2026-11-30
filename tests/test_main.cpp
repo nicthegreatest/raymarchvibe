@@ -15,6 +15,7 @@ void TestShaderPhase4();
 void TestRecordingPhase5();
 void TestAudioPhase6();
 void TestShaderClock();
+void TestShaderPreprocess();
 
 int main() {
     TestGraph();
@@ -30,6 +31,7 @@ int main() {
     TestRecordingPhase5();
     TestAudioPhase6();
     TestShaderClock();
+    TestShaderPreprocess();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

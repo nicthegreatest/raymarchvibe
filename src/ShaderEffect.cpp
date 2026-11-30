@@ -314,6 +314,8 @@ void ShaderEffect::SetShadertoyMode(bool mode) {
 void ShaderEffect::AdvanceClock(const ShaderClockStep& step) {
     // Same read Update used: the raw fValue, last control named u_speed wins.
     // "smooth" eases fCurrentValue and does not scale the clock.
+    // A missing control, including one hidden because its #if branches can't be
+    // told apart, leaves speed at 1.0. That is the same as a shader with no u_speed.
     float speed = 1.0f;
     for (const auto& control : m_shadertoyUniformControls) {
         if (control.name == "u_speed")
@@ -380,9 +382,9 @@ void ShaderEffect::Render() {
         }
     }
 
-    // Set uniforms from parsed controls
+    // Set uniforms from parsed controls. A location from an older program is not uploaded.
     for (auto& control : m_shadertoyUniformControls) {
-        if (control.location != -1) {
+        if (control.location != -1 && control.programGeneration == m_programGeneration) {
             if (control.glslType == "float") {
                 if (control.smooth) {
                     glUniform1f(control.location, control.fCurrentValue);
@@ -624,6 +626,9 @@ bool ShaderEffect::IsShadertoyMode() const {
 // Obsolete function, replaced by data-driven UI from shader parsing.
 
 void ShaderEffect::RenderParsedUniformsUI() {
+    for (const std::string& warning : m_uniformWarnings)
+        ImGui::TextWrapped("%s", warning.c_str());
+
     if (m_shadertoyUniformControls.empty()) {
         ImGui::TextDisabled(" (No parsed uniforms detected)");
         return;
@@ -632,7 +637,7 @@ void ShaderEffect::RenderParsedUniformsUI() {
     for (size_t i = 0; i < m_shadertoyUniformControls.size(); ++i) {
         auto& control = m_shadertoyUniformControls[i];
         std::string label = control.metadata.value("label", control.name);
-        ImGui::PushID(control.name.c_str());
+        ImGui::PushID(static_cast<int>(i));
         const std::string valueLabel = WidgetLabel(label, "value");
 
         float step = control.metadata.value("step", 0.01f);
@@ -670,34 +675,54 @@ void ShaderEffect::RenderDefineControlsUI() {
     }
     for (size_t i = 0; i < m_defineControls.size(); ++i) {
         auto& control = m_defineControls[i];
-        ImGui::PushID(control.name.c_str());
+        ImGui::PushID(control.key.lineIndex);
+        const std::string shown = control.displayLabel.empty() ? control.name : control.displayLabel;
 
         if (control.hasValue) {
+            const float previousValue = control.floatValue;
             bool valueChanged = false;
             if (!control.metadata.is_null() && control.metadata.value("widget", "") == "slider") {
-                std::string label = control.metadata.value("label", control.name);
-                const std::string valueLabel = WidgetLabel(label, "value");
+                const std::string valueLabel = WidgetLabel(shown, "value");
                 float min_val = control.metadata.value("min", 0.0f);
                 float max_val = control.metadata.value("max", 1.0f);
                 valueChanged = ImGui::SliderFloat(valueLabel.c_str(), &control.floatValue, min_val, max_val);
             } else {
-                const std::string valueLabel = WidgetLabel(control.name, "value");
+                const std::string valueLabel = WidgetLabel(shown, "value");
                 valueChanged = ImGui::InputFloat(valueLabel.c_str(), &control.floatValue);
             }
 
             if (valueChanged) {
-                std::string modifiedCode = m_shaderParser.UpdateDefineValueInString(m_shaderSourceCode, control.name, control.floatValue);
-                if (!modifiedCode.empty()) {
-                    ApplyShaderCode(modifiedCode);
+                const DefineEdit edited = m_shaderParser.UpdateDefineValueInString(m_shaderSourceCode, control.key, control.floatValue);
+                if (edited.stale) {
+                    ParseShaderControls();
+                    FetchUniformLocations();
+                    ImGui::PopID();
+                    return;
                 }
+                if (edited.ok) {
+                    ApplyShaderCode(edited.text);
+                    if (!m_lastApplyCommitted)
+                        control.floatValue = previousValue;
+                    ImGui::PopID();
+                    return;
+                }
+                control.floatValue = previousValue;
             }
         } else {
             bool defineEnabledState = control.isEnabled;
-            const std::string toggleLabel = WidgetLabel(control.name, "toggle");
+            const std::string toggleLabel = WidgetLabel(shown, "toggle");
             if (ImGui::Checkbox(toggleLabel.c_str(), &defineEnabledState)) {
-                std::string modifiedCode = m_shaderParser.ToggleDefineInString(m_shaderSourceCode, control.name, defineEnabledState, control.originalValueString);
-                if (!modifiedCode.empty()) {
-                    ApplyShaderCode(modifiedCode);
+                const DefineEdit edited = m_shaderParser.ToggleDefineInString(m_shaderSourceCode, control.key, defineEnabledState, control.originalValueString);
+                if (edited.stale) {
+                    ParseShaderControls();
+                    FetchUniformLocations();
+                    ImGui::PopID();
+                    return;
+                }
+                if (edited.ok) {
+                    ApplyShaderCode(edited.text);
+                    ImGui::PopID();
+                    return;
                 }
             }
         }
@@ -1247,7 +1272,9 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
     const std::string previousSource = m_shaderSourceCode;
     const bool previousMode = m_isShadertoyMode;
     const std::vector<ShaderToyUniformControl> previousControls = m_shadertoyUniformControls;
+    const std::vector<std::string> previousWarnings = m_uniformWarnings;
     const std::vector<DefineControl> previousDefines = m_defineControls;
+    const uint64_t previousGeneration = m_programGeneration;
     const std::vector<ConstVariableControl> previousConsts = m_constControls;
     const std::vector<Effect*> previousInputs = m_inputs;
     const GLuint previousProgram = m_shaderProgram;
@@ -1273,6 +1300,7 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
             OverlayCarriedControls(*carry);
 
         m_shaderProgram = newProgram;
+        ++m_programGeneration;
         FetchUniformLocations();
         m_shaderLoaded = true;
         m_unappliedDraft.clear();
@@ -1285,7 +1313,9 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
         m_shaderSourceCode = previousSource;
         m_isShadertoyMode = previousMode;
         m_shadertoyUniformControls = previousControls;
+        m_uniformWarnings = previousWarnings;
         m_defineControls = previousDefines;
+        m_programGeneration = previousGeneration;
         m_constControls = previousConsts;
         m_inputs = previousInputs;
         m_shaderProgram = previousProgram;
@@ -1327,9 +1357,10 @@ void ShaderEffect::FetchUniformLocations() {
     m_iCameraMatrixLocation = glGetUniformLocation(m_shaderProgram, "iCameraMatrix");
     m_iLightPositionLocation = glGetUniformLocation(m_shaderProgram, "iLightPos");
 
-    // This now runs for ALL effects
+    // This now runs for ALL effects. The stamp is the program these locations belong to.
     for (auto& control : m_shadertoyUniformControls) {
         control.location = glGetUniformLocation(m_shaderProgram, control.name.c_str());
+        control.programGeneration = m_programGeneration;
     }
 }
 
@@ -1346,6 +1377,7 @@ void ShaderEffect::ParseShaderControls() {
     m_defineControls = m_shaderParser.GetDefineControls();
     m_constControls = m_shaderParser.GetConstControls();
     m_shadertoyUniformControls = m_shaderParser.GetUniformControls();
+    m_uniformWarnings = m_shaderParser.GetUniformWarnings();
 
     // ===================== PALETTE CONTROL SUMMARY =====================
     // Log palette control summary once per shader load (not on every UI render)
@@ -1394,24 +1426,28 @@ void ShaderEffect::ParseShaderControls() {
     // INITIALIZE PALETTE SYNC - ensure secondary controls are synced on shader load
     updatePaletteSync();
 
-    // Apply any deserialized control values
+    // Old control_values objects. Same accept rules as ApplyLegacyControlValues:
+    // a float takes a number, an int or bool takes an integer, a vec3 takes an
+    // array of 3 or more. Anything else keeps the source default and does not throw.
     if (!m_deserialized_controls.is_null()) {
-        for (auto& control : m_shadertoyUniformControls) {
-            if (m_deserialized_controls.contains(control.name)) {
-                if (control.glslType == "float") {
-                    control.fValue = m_deserialized_controls[control.name];
-                    control.fCurrentValue = control.fValue;
-                } else if (control.glslType == "int" || control.glslType == "bool") {
-                    control.iValue = m_deserialized_controls[control.name];
-                } else if (control.glslType == "vec3") {
-                    std::vector<float> v = m_deserialized_controls[control.name];
-                    if (v.size() >= 3) {
-                        control.v3Value[0] = v[0];
-                        control.v3Value[1] = v[1];
-                        control.v3Value[2] = v[2];
-                    }
-                }
-            }
+        std::vector<ShaderControlState> states = ExportControls();
+        ApplyLegacyControlValues(states, m_deserialized_controls);
+        for (size_t index = 0; index < m_shadertoyUniformControls.size() && index < states.size(); ++index) {
+            ShaderToyUniformControl& control = m_shadertoyUniformControls[index];
+            const ShaderControlState& saved = states[index];
+            control.fValue = saved.fValue;
+            control.fCurrentValue = saved.fValue;
+            control.iValue = saved.iValue;
+            control.bValue = saved.bValue;
+            control.v2Value[0] = saved.v2[0];
+            control.v2Value[1] = saved.v2[1];
+            control.v3Value[0] = saved.v3[0];
+            control.v3Value[1] = saved.v3[1];
+            control.v3Value[2] = saved.v3[2];
+            control.v4Value[0] = saved.v4[0];
+            control.v4Value[1] = saved.v4[1];
+            control.v4Value[2] = saved.v4[2];
+            control.v4Value[3] = saved.v4[3];
         }
         m_deserialized_controls.clear(); // Clear after applying
     }

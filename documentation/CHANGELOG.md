@@ -13,6 +13,11 @@
 - `GEMINI.md` (content moved into `AGENTS.md` and the shader docs) and `MORPHING_PARTICLES_PALETTE_FIX.md` (its palette rules are now in `SHADERS.md` 4.3). The originals are kept in `backups/docs-2026-10-24/`.
 
 ### Fixed
+- **Controls in `#if` branches:** A uniform declared in both sides of a branch the app can follow gives one slider, the one the compiler uses, with that side's default. If the app cannot tell which side is live, that name has no slider. The controls panel says why. The shader still runs, and the uniform keeps the GLSL default.
+- **Commented-out uniforms:** A uniform that exists only in a `//` comment or a `/* */` block is no longer a slider.
+- **Define slider keeps its range and label:** Dragging a `#define` value leaves the `// {json}` comment in place, so the slider's range and label stay.
+- **Define edits hit one line:** Changing or ticking a `#define` rewrites only that line. Toggling `SHADOWS` does not touch `SHADOWS_SOFT`, and a second `#define` of the same name in another branch is left alone. An edit aimed at an older copy of the text is refused, and the controls are read again.
+- **Old saved values of the wrong type:** A saved number is applied only when it matches the control. A fraction saved for an `int`, or a single number saved for a colour, is ignored and the shader default stays. It is not truncated, and it does not fail the apply.
 - **Timeline master clock:** With "Enable Timeline Master Control" on, shader time follows the playhead. Pause freezes it, scrubbing and looping move it by the playhead distance times that shader's speed, and Reset sets it to 0. With the master off, each shader keeps its own clock.
 - **Speed changes:** Moving a shader's speed no longer makes the picture jump. Time continues from where it was, at the new rate. Scrubbing back to an earlier playhead after a speed change does not show the picture that was there before, because the time in between was counted at the speeds used then.
 - **Recording, first saved frame:** The first frame of a realtime recording no longer moves shader time. It keeps the time the shader already had. Later saved frames step from there.

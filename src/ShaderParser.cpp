@@ -1,4 +1,5 @@
 #include "ShaderParser.h"
+#include "ShaderPreprocess.h"
 #include "Utils.h"
 
 #include <sstream>
@@ -269,141 +270,67 @@ ConstVariableControl::ConstVariableControl(const std::string& n, const std::stri
 ShaderParser::ShaderParser() {}
 ShaderParser::~ShaderParser() {}
 
-void ShaderParser::ScanAndPrepareDefineControls(const std::string& shaderCode) { 
+void ShaderParser::ScanAndPrepareDefineControls(const std::string& shaderCode) {
     m_defineControls.clear();
-    std::istringstream iss(shaderCode);
-    std::string line;
-    int currentLineNumber = 0;
-    std::regex defineRegex(R"(^\s*(//)?\s*#define\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s+(.*))?)");
-    std::smatch match;
-
-    while (std::getline(iss, line)) {
-        currentLineNumber++;
-        std::string trimmedLine = Utils::Trim(line);
-
-        if (std::regex_match(trimmedLine, match, defineRegex)) {
-            DefineControl dc;
-            dc.name = match[2].str(); 
-            dc.isEnabled = !match[1].matched; 
-            dc.originalLine = currentLineNumber;
-
-            if (match[3].matched) { 
-                std::string restOfLine = match[3].str();
-                size_t commentPos = restOfLine.find("//");
-                if (commentPos != std::string::npos) {
-                    dc.originalValueString = Utils::Trim(restOfLine.substr(0, commentPos));
-                    std::string jsonStr = Utils::Trim(restOfLine.substr(commentPos + 2));
-                    try {
-                        dc.metadata = json::parse(jsonStr);
-                    } catch (...) { /* ignore parse error */ }
-                } else {
-                    dc.originalValueString = Utils::Trim(restOfLine);
-                }
-
-                dc.hasValue = !dc.originalValueString.empty();
-                if (dc.hasValue) {
-                    try {
-                        dc.floatValue = std::stof(dc.originalValueString);
-                    } catch (const std::exception&) {
-                    }
-                }
-            } else {
-                dc.hasValue = false;
-                dc.originalValueString.clear();
-            }
-            m_defineControls.push_back(dc);
+    for (const DefineDeclaration& decl : ScanDefineDeclarations(shaderCode)) {
+        DefineControl control;
+        control.name = decl.name;
+        control.originalValueString = decl.originalValueString;
+        control.floatValue = decl.floatValue;
+        control.hasValue = decl.hasValue;
+        control.isEnabled = decl.isEnabled;
+        control.originalLine = decl.originalLine;
+        control.key = decl.key;
+        control.displayLabel = decl.displayLabel;
+        if (decl.hasMetadata) {
+            try {
+                control.metadata = json::parse(decl.metadataText);
+            } catch (...) { /* ignore parse error */ }
         }
+        m_defineControls.push_back(std::move(control));
     }
-    std::sort(m_defineControls.begin(), m_defineControls.end(),
-              [](const DefineControl& a, const DefineControl& b) { return a.name < b.name; });
 }
 
-std::string ShaderParser::ToggleDefineInString(const std::string& shaderCode, const std::string& defineName, bool enable, const std::string& originalValue) {
-    std::vector<std::string> lines;
-    std::istringstream iss(shaderCode);
-    std::string line;
-    while (std::getline(iss, line)) {
-        lines.push_back(line);
-    }
-
-    bool found = false;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        std::string trimmedLine = Utils::Trim(lines[i]);
-        std::regex defineLineRegex(R"(^\s*(//)?\s*#define\s+)" + defineName + R"((?:\s+[^\n\r]*)?.*)");
-        std::smatch match;
-
-        if (std::regex_match(trimmedLine, match, defineLineRegex)) {
-            bool currentlyEnabled = !match[1].matched;
-            if (enable && !currentlyEnabled) { 
-                size_t commentPos = lines[i].find("//");
-                if (commentPos != std::string::npos) {
-                    lines[i].erase(commentPos, 2); 
-                    lines[i] = Utils::Trim(lines[i]);
-                }
-            } else if (!enable && currentlyEnabled) { 
-                lines[i] = "//" + lines[i];
-            }
-            found = true;
-        }
-    }
-
-    if (!found && enable) { 
-        std::string newDefineLine = "#define " + defineName;
-        if (!originalValue.empty()) {
-            newDefineLine += " " + originalValue;
-        }
-        lines.insert(lines.begin(), newDefineLine); 
-    }
-
-    std::ostringstream oss;
-    for (const auto& l : lines) {
-        oss << l << '\n';
-    }
-    return oss.str();
+DefineEdit ShaderParser::ToggleDefineInString(const std::string& shaderCode, const DefineKey& key, bool enable, const std::string& originalValue) {
+    return ToggleDefine(shaderCode, key, enable, originalValue);
 }
 
 void ShaderParser::ScanAndPrepareUniformControls(const std::string& shaderCode) {
     m_uniformControls.clear();
-    std::istringstream iss(shaderCode);
-    std::string line;
+    m_uniformWarnings.clear();
 
-    // Regex to find uniforms with optional default values.
-    // It captures: 1:type, 2:name, 3:default value (optional), 4:json blob
-    std::regex uniform_control_regex(R"(uniform\s+(float|int|bool|vec2|vec3|vec4)\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*=\s*([^;]+))?;\s*//\s*(\{.*\}))");
+    // Same kept declarations as ParseUniformControls. Metadata rules stay here.
+    const UniformSelection selection = SelectUniformDeclarations(shaderCode);
+    m_uniformWarnings = selection.warnings;
 
-    // Track palette control indices for smart defaults
     int paletteControlIndex = 0;
+    for (const UniformMatch& match : selection.kept) {
+        const std::string& glsl_type = match.type;
+        const std::string& name_str = match.name;
+        const std::string& default_val_str = match.defaultText;
+        const std::string& json_str = match.jsonText;
 
-    while (std::getline(iss, line)) {
-        std::smatch match;
-        if (std::regex_search(line, match, uniform_control_regex)) {
-            std::string glsl_type = match[1].str();
-            std::string name_str = match[2].str();
-            std::string default_val_str = match[3].matched ? Utils::Trim(match[3].str()) : "";
-            std::string json_str = match[4].str();
-
-            try {
-                json metadata = json::parse(json_str);
-                if (!metadata.contains("label")) {
-                    metadata["label"] = name_str;
-                }
-
-                if (metadata.value("type", "") == "color") {
-                    if (glsl_type == "vec3" || glsl_type == "vec4") {
-                         metadata["widget"] = "color";
-                    }
-                }
-
-                // Add palette control index for smart defaulting
-                metadata["paletteControlIndex"] = paletteControlIndex;
-                if (metadata.value("palette", false)) {
-                    paletteControlIndex++;
-                }
-
-                m_uniformControls.emplace_back(name_str, glsl_type, default_val_str, metadata);
-            } catch (const json::parse_error& e) {
-                std::cerr << "[ShaderParser] JSON parse error for control '" << name_str << "': " << e.what() << std::endl;
+        try {
+            json metadata = json::parse(json_str);
+            if (!metadata.contains("label")) {
+                metadata["label"] = name_str;
             }
+
+            if (metadata.value("type", "") == "color") {
+                if (glsl_type == "vec3" || glsl_type == "vec4") {
+                     metadata["widget"] = "color";
+                }
+            }
+
+            // Add palette control index for smart defaulting
+            metadata["paletteControlIndex"] = paletteControlIndex;
+            if (metadata.value("palette", false)) {
+                paletteControlIndex++;
+            }
+
+            m_uniformControls.emplace_back(name_str, glsl_type, default_val_str, metadata);
+        } catch (const json::parse_error& e) {
+            std::cerr << "[ShaderParser] JSON parse error for control '" << name_str << "': " << e.what() << std::endl;
         }
     }
 }
@@ -422,6 +349,10 @@ const std::vector<ShaderToyUniformControl>& ShaderParser::GetUniformControls() c
 
 std::vector<ShaderToyUniformControl>& ShaderParser::GetUniformControls() {
     return m_uniformControls;
+}
+
+const std::vector<std::string>& ShaderParser::GetUniformWarnings() const {
+    return m_uniformWarnings;
 }
 
 const std::vector<ConstVariableControl>& ShaderParser::GetConstControls() const {
@@ -465,31 +396,6 @@ void ShaderParser::ScanAndPrepareConstControls(const std::string& shaderCode) {
               [](const ConstVariableControl& a, const ConstVariableControl& b) { return a.name < b.name; });
 }
 
-std::string ShaderParser::UpdateDefineValueInString(const std::string& shaderCode, const std::string& defineName, float newValue) {
-    std::vector<std::string> lines;
-    std::istringstream iss(shaderCode);
-    std::string line;
-    while (std::getline(iss, line)) {
-        lines.push_back(line);
-    }
-
-    // Regex to find an active (not commented out) #define with a value
-    std::regex defineLineRegex(R"(^(\s*#define\s+)" + defineName + R"(\s+)(.*))");
-    std::smatch match;
-
-    for (size_t i = 0; i < lines.size(); ++i) {
-        if (std::regex_match(lines[i], match, defineLineRegex)) {
-            // Found the line. Reconstruct it with the new value.
-            std::ostringstream oss;
-            oss << match[1].str() << newValue;
-            lines[i] = oss.str();
-            break; // Assume only one definition
-        }
-    }
-
-    std::ostringstream oss;
-    for (const auto& l : lines) {
-        oss << l << '\n';
-    }
-    return oss.str();
+DefineEdit ShaderParser::UpdateDefineValueInString(const std::string& shaderCode, const DefineKey& key, float newValue) {
+    return EditDefineValue(shaderCode, key, newValue);
 }

@@ -107,6 +107,8 @@ private:
     void updatePaletteSync(); // REAL-TIME PALETTE SYNCHRONIZATION
 
     GLuint m_shaderProgram;
+    // Bumped on every committed program swap. Uniform uploads must match it.
+    uint64_t m_programGeneration = 0;
     bool m_isShadertoyMode;
     bool m_shaderLoaded;
     bool m_debugLogged;
@@ -144,6 +146,7 @@ private:
     std::array<float, 4> m_audioBandsAtt;  // same, through the envelope
 
     std::vector<ShaderToyUniformControl> m_shadertoyUniformControls;
+    std::vector<std::string> m_uniformWarnings;
     std::vector<DefineControl> m_defineControls;
     std::vector<ConstVariableControl> m_constControls;
 

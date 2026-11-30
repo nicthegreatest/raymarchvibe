@@ -1,4 +1,5 @@
 #include "ShaderStateIO.h"
+#include "ShaderPreprocess.h"
 
 #include "Utils.h"
 
@@ -248,29 +249,27 @@ bool ShaderControlState::operator==(const ShaderControlState& other) const {
 ControlParse ParseUniformControls(const std::string& source) {
     ControlParse parsed;
     parsed.ok = true;
-    static const std::regex uniformControl(R"(uniform\s+(float|int|bool|vec2|vec3|vec4)\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s*=\s*([^;]+))?;\s*//\s*(\{.*\}))");
-    std::istringstream lines(source);
-    std::string line;
-    while (std::getline(lines, line)) {
-        std::smatch match;
-        if (!std::regex_search(line, match, uniformControl))
-            continue;
+    const UniformSelection selection = SelectUniformDeclarations(source);
+    parsed.warnings = selection.warnings;
+    for (const UniformMatch& match : selection.kept) {
         ShaderControlState control;
-        control.type = match[1].str();
-        control.name = match[2].str();
-        const std::string fallback = match[3].matched ? Trim(match[3].str()) : "";
+        control.type = match.type;
+        control.name = match.name;
+        const std::string fallback = match.hasDefault ? match.defaultText : "";
         ApplyGlslDefault(control, fallback);
         try {
-            const nlohmann::json metadata = nlohmann::json::parse(match[4].str());
+            const nlohmann::json metadata = nlohmann::json::parse(match.jsonText);
             if (!metadata.is_object()) {
                 parsed.ok = false;
                 parsed.error = "Shader control metadata for '" + control.name + "' must be a JSON object.";
                 parsed.controls.clear();
+                parsed.warnings.clear();
                 return parsed;
             }
             if (!MetadataFieldOk(metadata, parsed.error)) {
                 parsed.ok = false;
                 parsed.controls.clear();
+                parsed.warnings.clear();
                 return parsed;
             }
             const bool isColor = metadata.value("widget", "") == "color" || metadata.value("type", "") == "color";
@@ -279,6 +278,7 @@ ControlParse ParseUniformControls(const std::string& source) {
             parsed.ok = false;
             parsed.error = "Shader control metadata for '" + control.name + "' did not parse. " + exception.what();
             parsed.controls.clear();
+            parsed.warnings.clear();
             return parsed;
         }
         parsed.controls.push_back(control);

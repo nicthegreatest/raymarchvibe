@@ -33,6 +33,8 @@ struct ControlParse {
     bool ok = false;
     std::string error;
     std::vector<ShaderControlState> controls;
+    // Refusal is not a parse failure. The shader still applies.
+    std::vector<std::string> warnings;
 };
 
 // Same uniform-comment rule as ShaderParser. Bad JSON fails the whole parse.

@@ -289,6 +289,12 @@ Uniforms control UI generation via JSON comments. The syntax is:
 uniform <type> <name> = <default_value>; // {"widget":"<type>", "min":<min>, "max":<max>, "step":<step>}
 ```
 
+The app builds controls from the branch the compiler uses. It understands `#ifdef` and `#ifndef`, `#if 0`, `#if 1`, `#if NAME` when an earlier active `#define` set `NAME` to a whole number, `#if defined(NAME)`, `#if defined NAME`, `#if !defined(NAME)`, the same forms on `#elif`, plus `#else`, `#endif`, and nesting. A declaration in a branch that is off is not a control. A uniform that appears only in a `//` comment or a `/* */` block is not a control either.
+
+Anything else in the condition (a comparison, arithmetic, `&&`, `||`, or a name the app cannot resolve, including names that start with `GL_` or `__`) makes that branch and its siblings unknown. A name that still appears once is still a control. A name that appears more than once gets no slider. The controls panel then says, for example, `Control "u_gain" is declared in more than one #if branch that the app can't tell apart (lines 3 and 5). Its slider is hidden.` The shader still runs, and that uniform keeps the GLSL default. If `u_speed` is hidden this way, the clock runs at 1.0, the same as a shader with no `u_speed`.
+
+A `#define` in an off branch is hidden. A `//#define NAME` line stays a tick box, and it does not define the name for these tests. Two `#define` lines with the same name are labelled `NAME (line N)`, with the line number in the file, and each slider or tick changes only that line. Dragging a value keeps the `// {json}` comment, so the range and the label stay.
+
 ### 4.2 Supported Widget Types
 
 #### Slider (`"widget":"slider"`)
@@ -515,7 +521,7 @@ Consequences:
 - **Never multiply `iTime` by `u_speed` in the shader.** The app has already applied it, so `iTime * u_speed` makes the effective speed `u_speed²` (and the in-shader product jumps when the slider moves). Write plain `iTime` and let the app scale it.
 - **Do not name an unrelated slider `u_speed`** (rotation speed, pulse speed, …). It will silently change the speed of *everything* time-driven. Use a specific name such as `u_camSpeed` or `u_rotSpeed`, which scales only what you multiply it into.
 - **Declaring `u_speed` on purpose is fine.** It is the idiomatic way to give users a global animation-speed slider (e.g. `apollonian_network_improved.frag`), as long as the shader never multiplies by it.
-- Without a `u_speed` control the speed is 1.0. With Timeline Master Control off, `iTime` then advances in real seconds; with it on, `iTime` follows the playhead at that rate. Camera-surge bounds that rely on real-time decay rates (9.12) hold only when the speed stays 1.0 and the master is off.
+- Without a `u_speed` control the speed is 1.0, including when the slider is hidden because the app cannot tell the `#if` branches apart (4.1). With Timeline Master Control off, `iTime` then advances in real seconds; with it on, `iTime` follows the playhead at that rate. Camera-surge bounds that rely on real-time decay rates (9.12) hold only when the speed stays 1.0 and the master is off.
 
 
 #### 4.5 Visual-pass sliders and preview sliders

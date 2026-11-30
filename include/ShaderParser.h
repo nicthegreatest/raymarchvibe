@@ -8,6 +8,7 @@
 #include <cstdint>           // For uint8_t, uint64_t
 #include "TextEditor.h"      // ImGuiColorTextEdit include
 #include <glm/glm.hpp>       // For glm::vec3
+#include "ShaderPreprocess.h"
 
 using json = nlohmann::json;
 
@@ -20,13 +21,18 @@ struct DefineControl {
     bool hasValue = false;
     bool isEnabled = true;
     int originalLine = -1;
-    json metadata;        
+    json metadata;
+    // The declaration this control edits. originalLine stays the 1-based line.
+    DefineKey key;
+    std::string displayLabel;
 };
 
 struct ShaderToyUniformControl {
     std::string name;
     std::string glslType; 
-    GLint location = -1;  
+    GLint location = -1;
+    // Program generation that produced `location`. Render ignores a mismatch.
+    uint64_t programGeneration = 0;
     json metadata;        
 
     float fValue = 0.0f;
@@ -83,13 +89,14 @@ public:
     void ScanAndPrepareDefineControls(const std::string& shaderCode); // Changed to const std::string&
     const std::vector<DefineControl>& GetDefineControls() const;
     std::vector<DefineControl>& GetDefineControls(); // Should this be const? Probably for getting.
-    std::string ToggleDefineInString(const std::string& shaderCode, const std::string& defineName, bool enable, const std::string& originalValue);
-    std::string UpdateDefineValueInString(const std::string& shaderCode, const std::string& defineName, float newValue);
+    DefineEdit ToggleDefineInString(const std::string& shaderCode, const DefineKey& key, bool enable, const std::string& originalValue);
+    DefineEdit UpdateDefineValueInString(const std::string& shaderCode, const DefineKey& key, float newValue);
 
     // --- Shadertoy Uniform Controls ---
     void ScanAndPrepareUniformControls(const std::string& shaderCode); // Changed to const std::string&
     const std::vector<ShaderToyUniformControl>& GetUniformControls() const;
     std::vector<ShaderToyUniformControl>& GetUniformControls(); // Should this be const?
+    const std::vector<std::string>& GetUniformWarnings() const;
     void ClearAllControls();
 
     // --- Const Variable Controls ---
@@ -101,6 +108,7 @@ public:
 private:
     std::vector<DefineControl> m_defineControls;
     std::vector<ShaderToyUniformControl> m_uniformControls;
+    std::vector<std::string> m_uniformWarnings;
     std::vector<ConstVariableControl> m_constControls;
 
     void ParseConstValueString(const std::string& valueStr, ConstVariableControl& control);
