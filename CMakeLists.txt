@@ -356,6 +356,7 @@ add_executable(RaymarchVibe
   src/ColorPaletteGenerator.cpp
   src/Renderer.cpp          # <-- ADDED Renderer.cpp
   src/TransitionRenderer.cpp
+  src/TransitionCache.cpp
   src/VideoRecorder.cpp
   src/RecordingSession.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
@@ -474,6 +475,7 @@ add_executable(RaymarchVibeTests
   tests/test_audio_phase6.cpp
   tests/test_shader_clock.cpp
   tests/test_shader_preprocess.cpp
+  tests/test_transition_cache.cpp
   tests/output_node_ui_stub.cpp
   src/InputOwnership.cpp
   src/TimelineModel.cpp
@@ -498,6 +500,7 @@ add_executable(RaymarchVibeTests
   src/RecordingTarget.cpp
   src/OfflineClock.cpp
   src/ShaderClock.cpp
+  src/TransitionCache.cpp
   src/RecorderErrorState.cpp
 )
 

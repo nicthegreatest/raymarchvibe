@@ -9,7 +9,6 @@
 #include <glad/glad.h>
 
 #include <algorithm>
-#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -18,20 +17,36 @@
 
 namespace {
 
-std::string LoadTextFile(const std::string& path, std::string& error) {
+enum class FileRead {
+    Ok,
+    Missing,
+    Unreadable
+};
+
+// Missing is not an empty file. An empty file is Ok and its text is "".
+FileRead ReadFile(const std::string& path, std::string& text, std::string& error) {
+    text.clear();
     error.clear();
     std::ifstream file(path);
     if (!file.is_open()) {
         error = "Could not open " + path;
-        return "";
+        return FileRead::Missing;
     }
     std::stringstream buffer;
     buffer << file.rdbuf();
     if (file.bad()) {
         error = "Could not read " + path;
-        return "";
+        return FileRead::Unreadable;
     }
-    return buffer.str();
+    text = buffer.str();
+    return FileRead::Ok;
+}
+
+void DeleteGlPrograms(const std::vector<uint64_t>& tokens) {
+    for (uint64_t token : tokens) {
+        if (token == 0) continue;
+        glDeleteProgram(static_cast<GLuint>(token));
+    }
 }
 
 unsigned int CompileShader(unsigned int type, const std::string& source, std::string& error) {
@@ -148,20 +163,27 @@ std::string TransitionRenderer::LabelFor(const std::string& type) {
 }
 
 bool TransitionRenderer::IsSafeTypeName(const std::string& type) {
-    if (type.empty()) return false;
-    for (unsigned char character : type) {
-        if (!(std::isalnum(character) || character == '_' || character == '-')) return false;
-    }
-    return true;
+    return TransitionCache::IsSafeTypeName(type);
 }
 
 void TransitionRenderer::Init(Renderer& renderer, int width, int height) {
+    // Drop programs from any previous context before the generation advances.
+    DeleteGlPrograms(m_cache.BumpGeneration());
+    if (m_vertexShader != 0) {
+        glDeleteShader(m_vertexShader);
+        m_vertexShader = 0;
+    }
+    m_vertexFailed = false;
+    Cancel();
+
     m_renderer = &renderer;
     m_width = width;
     m_height = height;
     std::string error;
-    const std::string vertexSource = LoadTextFile("shaders/texture.vert", error);
-    if (vertexSource.empty()) {
+    std::string vertexSource;
+    const FileRead vertexRead = ReadFile("shaders/texture.vert", vertexSource, error);
+    if (vertexRead != FileRead::Ok || vertexSource.empty()) {
+        if (error.empty()) error = "Could not read shaders/texture.vert";
         std::cerr << "Transition: " << error << ". Blends will fall back to Cut." << std::endl;
         m_vertexFailed = true;
     } else {
@@ -241,18 +263,11 @@ void TransitionRenderer::DestroyTargets() {
 }
 
 void TransitionRenderer::DestroyProgramCache() {
-    for (auto& entry : m_programs) {
-        if (entry.second != 0) glDeleteProgram(entry.second);
-    }
-    m_programs.clear();
-    m_failedTypes.clear();
+    // Shutdown drops every token. The context generation advances on the next Init.
+    DeleteGlPrograms(m_cache.Clear());
 }
 
 void TransitionRenderer::ScanTypes() {
-    m_types.clear();
-    m_types.push_back("cut");
-    m_failedTypes.clear();
-
     std::vector<std::string> found;
     try {
         const std::filesystem::path directory("shaders/transitions");
@@ -260,9 +275,7 @@ void TransitionRenderer::ScanTypes() {
             for (const auto& entry : std::filesystem::directory_iterator(directory)) {
                 if (!entry.is_regular_file()) continue;
                 if (entry.path().extension() != ".frag") continue;
-                const std::string stem = entry.path().stem().string();
-                if (stem == "cut" || !IsSafeTypeName(stem)) continue;
-                found.push_back(stem);
+                found.push_back(entry.path().stem().string());
             }
         } else if (!m_scanLogged) {
             std::cerr << "Transition: shaders/transitions is missing. Only Cut is available." << std::endl;
@@ -275,40 +288,84 @@ void TransitionRenderer::ScanTypes() {
         }
     }
 
-    const char* preferred[] = {"crossfade", "fade_through_black", "luma_dissolve", "zoom_blur"};
-    for (const char* name : preferred) {
-        auto it = std::find(found.begin(), found.end(), name);
-        if (it != found.end()) {
-            m_types.push_back(*it);
-            found.erase(it);
-        }
-    }
-    std::sort(found.begin(), found.end());
-    m_types.insert(m_types.end(), found.begin(), found.end());
+    m_types = TransitionCache::DiscoverTypes(found);
+    // Opening the list may retry a type that never compiled. It does not drop
+    // a program that did, and it does not recompile one.
+    m_cache.ClearFailureMarks();
 }
 
 bool TransitionRenderer::EnsureProgram(const std::string& type) {
-    if (type == "cut") return false;
-    if (!IsSafeTypeName(type) || m_vertexFailed || m_vertexShader == 0) return false;
-    if (m_failedTypes.count(type) != 0) return false;
-    if (m_programs.count(type) != 0 && m_programs[type] != 0) return true;
+    if (type == "cut" || !IsSafeTypeName(type) || m_vertexFailed || m_vertexShader == 0)
+        return false;
+    // A compiled program stays until Reload. Editing the file is not enough.
+    if (m_cache.Ensure(type) != 0)
+        return true;
+    if (m_cache.HasFailure(type))
+        return false;
 
     std::string error;
+    std::string source;
     const std::string path = "shaders/transitions/" + type + ".frag";
-    const std::string source = LoadTextFile(path, error);
-    if (source.empty()) {
+    const FileRead read = ReadFile(path, source, error);
+    if (read != FileRead::Ok) {
         std::cerr << "Transition: " << error << std::endl;
-        m_failedTypes.insert(type);
+        m_cache.MarkLookupFailure(type);
         return false;
     }
-    const unsigned int program = LinkProgram(m_vertexShader, source, error);
-    if (program == 0) {
-        std::cerr << "Transition shader '" << type << "': " << error << std::endl;
-        m_failedTypes.insert(type);
+
+    std::string compileError;
+    const TransitionCacheResult result = m_cache.Reload(type, source, [&](const std::string& text, std::string& err) {
+        const unsigned int program = LinkProgram(m_vertexShader, text, err);
+        compileError = err;
+        return static_cast<uint64_t>(program);
+    });
+    DeleteGlPrograms(result.release);
+    if (result.token == 0) {
+        std::cerr << "Transition shader '" << type << "': " << compileError << std::endl;
         return false;
     }
-    m_programs[type] = program;
     return true;
+}
+
+void TransitionRenderer::ReloadTransitionShaders() {
+    // The fullscreen vertex shader is created in Init. Reloading fragments
+    // cannot rebuild it, so a vertex failure stays restart-only.
+    if (m_vertexFailed || m_vertexShader == 0) {
+        std::cerr << "Transition: vertex shader failed at startup. Reload needs a restart." << std::endl;
+        return;
+    }
+
+    for (const std::string& type : m_types) {
+        if (type == "cut" || !IsSafeTypeName(type))
+            continue;
+        std::string error;
+        std::string source;
+        const std::string path = "shaders/transitions/" + type + ".frag";
+        const FileRead read = ReadFile(path, source, error);
+        if (read != FileRead::Ok) {
+            const TransitionCacheResult missed = m_cache.MarkLookupFailure(type);
+            std::cerr << "Transition: " << error;
+            if (missed.keptLastGood)
+                std::cerr << " Keeping the last blend that compiled.";
+            std::cerr << std::endl;
+            continue;
+        }
+
+        std::string compileError;
+        const TransitionCacheResult result = m_cache.Reload(type, source, [&](const std::string& text, std::string& err) {
+            const unsigned int program = LinkProgram(m_vertexShader, text, err);
+            compileError = err;
+            return static_cast<uint64_t>(program);
+        });
+        // A program the running blend still holds is not in this list.
+        DeleteGlPrograms(result.release);
+        if (result.compiled && result.token == 0) {
+            std::cerr << "Transition shader '" << type << "': " << compileError << std::endl;
+        } else if (result.keptLastGood) {
+            std::cerr << "Transition shader '" << type << "': " << compileError
+                      << " Keeping the last blend that compiled." << std::endl;
+        }
+    }
 }
 
 void TransitionRenderer::CopyTextureToSnapshot(unsigned int texture) {
@@ -335,6 +392,7 @@ void TransitionRenderer::CopyTextureToSnapshot(unsigned int texture) {
 }
 
 void TransitionRenderer::Cancel() {
+    DeleteGlPrograms(m_cache.EndRun());
     m_active = false;
     m_justStarted = false;
     m_useSnapshot = false;
@@ -342,7 +400,6 @@ void TransitionRenderer::Cancel() {
     m_from = nullptr;
     m_to = nullptr;
     m_progress = 0.0f;
-    m_activeType = "cut";
 }
 
 void TransitionRenderer::OnPresentedChanged(Effect* outgoing, Effect* incoming, bool forceCut) {
@@ -360,7 +417,22 @@ void TransitionRenderer::Begin(Effect* outgoing, Effect* incoming, const Transit
         Cancel();
         return;
     }
+    // A saved name that is no longer a discovered file cuts. The cache is left
+    // as it is; aliases for a renamed file are later.
+    if (!TransitionCache::IsOffered(m_types, settings.type)) {
+        if (IsSafeTypeName(settings.type) && !m_cache.HasFailure(settings.type)) {
+            std::cerr << "Transition: '" << settings.type << "' is not available. Cutting." << std::endl;
+            m_cache.MarkLookupFailure(settings.type);
+        }
+        Cancel();
+        return;
+    }
     if (!IsSafeTypeName(settings.type) || !EnsureProgram(settings.type)) {
+        Cancel();
+        return;
+    }
+    const uint64_t token = m_cache.Ensure(settings.type);
+    if (token == 0) {
         Cancel();
         return;
     }
@@ -389,10 +461,12 @@ void TransitionRenderer::Begin(Effect* outgoing, Effect* incoming, const Transit
     }
 
     m_to = incoming;
-    m_activeType = settings.type;
     m_duration = ClampTransitionDuration(settings.duration);
     m_easing = settings.easing;
     m_progress = 0.0f;
+    // Hold the program this run started with. A later Reload must not delete it
+    // or retarget this blend. The snapshot above still uses the mixed frame.
+    DeleteGlPrograms(m_cache.StartRun(token));
     m_justStarted = true;
     m_active = true;
 }
@@ -424,7 +498,9 @@ float TransitionRenderer::EasedProgress() const {
 
 unsigned int TransitionRenderer::Compose(float deltaTime) {
     if (!m_active) return 0;
-    if (m_blend.fbo == 0 || m_programs.count(m_activeType) == 0) {
+    // The run's token, not whatever Reload has since put in the cache.
+    const unsigned int program = static_cast<unsigned int>(m_cache.ActiveToken());
+    if (m_blend.fbo == 0 || program == 0) {
         Cancel();
         return 0;
     }
@@ -458,7 +534,6 @@ unsigned int TransitionRenderer::Compose(float deltaTime) {
     glBindFramebuffer(GL_FRAMEBUFFER, m_blend.fbo);
     glViewport(0, 0, m_width, m_height);
 
-    const unsigned int program = m_programs[m_activeType];
     glUseProgram(program);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, fromTexture);
@@ -483,6 +558,8 @@ unsigned int TransitionRenderer::Compose(float deltaTime) {
     m_blendValid = true;
     if (finished) {
         // This frame is exactly the incoming picture. The next frame shows that node's live texture.
+        // Drop the run's hold. If Reload already replaced the cache, the old program goes now.
+        DeleteGlPrograms(m_cache.EndRun());
         m_active = false;
         m_justStarted = false;
         m_useSnapshot = false;
@@ -498,6 +575,11 @@ void TransitionRenderer::RenderSettingsUI(Effect* selectedNode) {
 
     ImGui::TextWrapped("Blends the previous node's picture into the one you select. Cut is instant. This does not use pins or links. Shift+click a node to cut.");
     DrawSettingFields(GlobalTransitionScope(), m_global.type, m_global.duration, m_global.easing, m_types);
+    if (ImGui::Button("Reload transition shaders"))
+        ReloadTransitionShaders();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("Recompiles transition shaders from disk. A blend already on screen keeps its shader until it finishes. The next blend uses the reloaded one.");
+    }
 
     if (selectedNode == nullptr) return;
 

@@ -1,10 +1,9 @@
 #pragma once
 
+#include "TransitionCache.h"
 #include "TransitionSettings.h"
 
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 class Effect;
@@ -48,6 +47,7 @@ private:
 
     void ScanTypes();
     bool EnsureProgram(const std::string& type);
+    void ReloadTransitionShaders();
     void DestroyProgramCache();
     void CreateTargets();
     void DestroyTargets();
@@ -61,7 +61,6 @@ private:
 
     Effect* m_from = nullptr;
     Effect* m_to = nullptr;
-    std::string m_activeType = "cut";
     float m_duration = 0.5f;
     TransitionEasing m_easing = TransitionEasing::Smoothstep;
     float m_progress = 0.0f;
@@ -75,8 +74,9 @@ private:
     unsigned int m_vertexShader = 0;
     TargetBuffer m_snapshot;
     TargetBuffer m_blend;
-    std::unordered_map<std::string, unsigned int> m_programs;
-    std::unordered_set<std::string> m_failedTypes;
+    // Slug, source revision, and GL context generation. Ensure does not recompile.
+    // The blend that is running holds its own program token inside the cache.
+    TransitionCache m_cache;
     bool m_vertexFailed = false;
     bool m_scanLogged = false;
 };
