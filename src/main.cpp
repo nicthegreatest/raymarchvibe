@@ -30,8 +30,12 @@
 // --- Core App Headers ---
 #include "Effect.h"
 #include "ShaderEffect.h"
+#include "MidiMap.h"
 #include "SliderGlide.h"
 #include "ShaderClock.h"
+#ifdef RAYMARCHVIBE_HAS_MIDI
+#include "MidiInput.h"
+#endif
 #include "Renderer.h"
 #include "ShadertoyIntegration.h"
 
@@ -236,9 +240,17 @@ static int g_recordingTicks = -1;
 // start closed so the picture fills the window; both stay in the View menu.
 static PerformLayout g_performLayout;
 static BindSession g_bindSession;
+static MidiLearnSession g_midiLearn;
 static std::string g_performKeyStatus;
 // 0–100. 0 is instant. Saved on the scene as "glide". Not per node.
 static float g_glidePercent = 0.0f;
+// Empty means no MIDI input is open. Saved on the scene as "midiDevice".
+static std::string g_midiDeviceName;
+#ifdef RAYMARCHVIBE_HAS_MIDI
+static MidiInput g_midiInput;
+static std::vector<std::string> g_midiPortNames;
+static bool g_midiPortsListed = false;
+#endif
 static bool g_escapeConsumedByBind = false;
 
 static_assert(kBindKeySpace == GLFW_KEY_SPACE, "bind key codes must match GLFW");
@@ -1827,6 +1839,87 @@ void RenderGraphWindow() {
         g_performLayout.CloseGraph();
 }
 
+namespace {
+
+#ifdef RAYMARCHVIBE_HAS_MIDI
+void RefreshMidiPortList() {
+    g_midiPortNames = g_midiInput.PortNames();
+    g_midiPortsListed = true;
+    if (g_midiDeviceName.empty())
+        return;
+    for (const std::string& name : g_midiPortNames) {
+        if (name == g_midiDeviceName)
+            return;
+    }
+    const std::string closed = g_midiDeviceName;
+    g_midiInput.Close();
+    g_midiDeviceName.clear();
+    g_performKeyStatus = "MIDI port closed: " + closed;
+}
+
+void OpenMidiDevice(const std::string& name) {
+    if (name.empty()) {
+        g_midiInput.Close();
+        g_midiDeviceName.clear();
+        g_performKeyStatus = "MIDI input: None";
+        return;
+    }
+    if (!g_midiPortsListed)
+        RefreshMidiPortList();
+    if (!g_midiInput.Open(name)) {
+        g_midiDeviceName.clear();
+        g_performKeyStatus = g_midiInput.LastError();
+        if (g_performKeyStatus.empty())
+            g_performKeyStatus = "Could not open MIDI port " + name;
+        return;
+    }
+    g_midiDeviceName = name;
+    g_performKeyStatus = "MIDI input: " + name;
+}
+#endif
+
+void DrainMidiInput() {
+#ifdef RAYMARCHVIBE_HAS_MIDI
+    std::string error;
+    if (g_midiInput.TakeError(error)) {
+        const std::string closed = g_midiDeviceName;
+        g_midiInput.Close();
+        g_midiDeviceName.clear();
+        g_performKeyStatus = error.empty() ? ("MIDI port closed: " + closed) : error;
+    } else if (!g_midiDeviceName.empty() && !g_midiInput.IsOpen()) {
+        const std::string closed = g_midiDeviceName;
+        g_midiDeviceName.clear();
+        g_performKeyStatus = "MIDI port closed: " + closed;
+    }
+    const std::vector<MidiEvent> events = g_midiInput.Drain();
+    if (g_midiLearn.Listening()) {
+        ShaderEffect* listen = dynamic_cast<ShaderEffect*>(FindEffectById(g_midiLearn.NodeId()));
+        if (listen == nullptr)
+            g_performKeyStatus = g_midiLearn.Cancel();
+        else {
+            for (const MidiEvent& event : events) {
+                if (!g_midiLearn.Listening())
+                    break;
+                if (event.kind != MidiEventKind::Cc && event.kind != MidiEventKind::NoteOn)
+                    continue;
+                const MidiLearnOffer offer = g_midiLearn.OnEvent(event, listen->MidiBinds());
+                if (!offer.status.empty())
+                    g_performKeyStatus = offer.status;
+            }
+        }
+    }
+    if (events.empty())
+        return;
+    ShaderEffect* active = dynamic_cast<ShaderEffect*>(FindEffectById(g_performLayout.ActiveNodeId()));
+    if (active == nullptr)
+        return;
+    for (const MidiEvent& event : events)
+        active->ApplyMidiEvent(event, g_performKeyStatus);
+#endif
+}
+
+} // namespace
+
 void RenderPerformPanel() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float width = ImMin(320.0f, ImMax(1.0f, viewport->WorkSize.x));
@@ -1849,13 +1942,46 @@ void RenderPerformPanel() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Glide");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys still ramp the target.");
+        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys and MIDI set that target.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::SliderFloat("##performGlide", &g_glidePercent, 0.0f, 100.0f, "%.0f%%");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys still ramp the target.");
+        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys and MIDI set that target.");
     g_glidePercent = ClampGlidePercent(g_glidePercent);
+
+#ifdef RAYMARCHVIBE_HAS_MIDI
+    if (!g_midiPortsListed)
+        RefreshMidiPortList();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("MIDI");
+    ImGui::SameLine();
+    const float midiGap = ImGui::GetStyle().ItemInnerSpacing.x;
+    const float refreshWidth = ImGui::CalcTextSize("Refresh").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    ImGui::SetNextItemWidth(ImMax(1.0f, ImGui::GetContentRegionAvail().x - refreshWidth - midiGap));
+    const char* midiPreview = g_midiDeviceName.empty() ? "None" : g_midiDeviceName.c_str();
+    if (ImGui::BeginCombo("##midiDevice", midiPreview)) {
+        if (ImGui::Selectable("None", g_midiDeviceName.empty()))
+            OpenMidiDevice("");
+        for (int index = 0; index < static_cast<int>(g_midiPortNames.size()); ++index) {
+            ImGui::PushID(index);
+            const bool selected = g_midiPortNames[static_cast<size_t>(index)] == g_midiDeviceName;
+            if (ImGui::Selectable(g_midiPortNames[static_cast<size_t>(index)].c_str(), selected))
+                OpenMidiDevice(g_midiPortNames[static_cast<size_t>(index)]);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("MIDI input. None means no port is open.");
+    ImGui::SameLine(0.0f, midiGap);
+    if (ImGui::Button("Refresh"))
+        RefreshMidiPortList();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Look again for MIDI input ports");
+#else
+    ImGui::TextDisabled("MIDI unavailable");
+#endif
 
     Effect* effect = FindEffectById(g_performLayout.ActiveNodeId());
     if (!effect) {
@@ -1898,13 +2024,17 @@ void RenderHelpWindow() {
     ImGui::BulletText("F4: FPS meter");
     ImGui::BulletText("F5: Refresh the shader, when the Shader Editor is focused");
     ImGui::BulletText("F6: Show or hide this Help");
-    ImGui::BulletText("F7: Show or hide the keyboard map for the active shader");
+    ImGui::BulletText("F7: Show or hide the keyboard map for the active shader, including MIDI bindings");
     ImGui::BulletText("Space: Show or hide the interface");
     ImGui::BulletText("Shift+click a node: Cut (instant switch)");
     ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse), right-click resets, L locks");
     ImGui::BulletText("B binds two keys. Click B, press the down key, then the up key. Esc cancels. Right-click B uses the next free pair: Q/E, R/F, T/G, Y/H, U/J");
+    ImGui::BulletText("M learns MIDI. Click M, then move a knob or fader. A badge such as 1:16 is the channel and CC (channels are 1-16). Esc, or clicking M again, cancels. Right-click M or the badge to unbind");
+    ImGui::BulletText("CC 0 is the slider minimum and CC 127 is the maximum. A checkbox is off for 0-63 and on for 64-127. A note turns a checkbox on and off. A number follows a CC only. A colour or vector sets every channel to that value");
+    ImGui::BulletText("A locked slider ignores MIDI. A fader still moves unlocked sliders while a text field is focused. Glide eases a MIDI move the same way it eases the wheel");
+    ImGui::BulletText("The Perform header picks a MIDI input. Refresh updates the list. None means nothing is open. If a port cannot be opened, the choice stays on None");
     ImGui::BulletText("Hold a bound key to move that slider. A full range takes about 3 seconds. Shift is 10x slower, Ctrl is 4x faster. Ctrl wins if both are held");
-    ImGui::BulletText("Glide, in the Perform header, eases the picture toward the sliders. 0 is instant. Higher values catch up more slowly, and 100%% settles in about 2 seconds. Keys still ramp the target; the picture follows");
+    ImGui::BulletText("Glide, in the Perform header, eases the picture toward the sliders. 0 is instant. Higher values catch up more slowly, and 100%% settles in about 2 seconds. Keys still ramp the target. MIDI sets that same target, so the picture eases the same way");
     ImGui::BulletText("A locked slider ignores its keys. Typing in a text field does not move sliders or finish a bind");
     ImGui::BulletText("W, A, S, and D are reserved for the camera. F1-F7, F11, F12, Space, and Escape are reserved too");
     ImGui::Separator();
@@ -1941,11 +2071,28 @@ void RenderKeyboardMap() {
     } else {
         ImGui::TextWrapped("%s", shader->GetEffectName().c_str());
         const std::vector<KeybindRow> rows = shader->Keybinds().Rows(shader->id);
-        if (rows.empty()) {
+        const std::vector<MidiBindRow> midiRows = shader->MidiBinds().Rows(shader->id);
+        if (rows.empty() && midiRows.empty()) {
             ImGui::TextDisabled("No keys bound.");
         } else {
             for (const KeybindRow& row : rows)
                 ImGui::BulletText("%s    %s / %s", row.displayName.c_str(), KeyToken(row.down).c_str(), KeyToken(row.up).c_str());
+        }
+        if (!midiRows.empty()) {
+            ImGui::Separator();
+            ImGui::TextUnformatted("MIDI");
+            for (const MidiBindRow& row : midiRows) {
+                std::string what;
+                if (row.hasCc)
+                    what = FormatCcBadge(row.channel, row.cc);
+                if (row.hasNote) {
+                    if (!what.empty())
+                        what += "  ";
+                    what += FormatNoteBadge(row.noteChannel, row.note);
+                }
+                ImGui::Bullet();
+                ImGui::TextUnformatted((row.displayName + "    " + what).c_str());
+            }
         }
     }
 
@@ -3545,6 +3692,7 @@ int main(int argc, char** argv) {
         g_editorSession.OpenLoadTexture(nodeId, pin, g_sceneEpoch.current);
     });
     ShaderEffect::SetPerformBindUi(&g_bindSession, &g_performKeyStatus);
+    ShaderEffect::SetPerformMidiUi(&g_midiLearn, &g_performKeyStatus);
 
     float deltaTime = 0.0f, lastFrameTime = 0.0f;
     // static bool first_time_docking = true; // Unused variable
@@ -4073,8 +4221,11 @@ void processInput(GLFWwindow *window, float deltaTime) {
     const bool escapeDown = glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS;
     if (!escapeDown)
         g_escapeConsumedByBind = false;
-    else if (g_bindSession.Listening()) {
-        g_performKeyStatus = g_bindSession.Cancel();
+    else if (g_bindSession.Listening() || g_midiLearn.Listening()) {
+        if (g_bindSession.Listening())
+            g_performKeyStatus = g_bindSession.Cancel();
+        if (g_midiLearn.Listening())
+            g_performKeyStatus = g_midiLearn.Cancel();
         g_escapeConsumedByBind = true;
     } else if (!g_escapeConsumedByBind)
         glfwSetWindowShouldClose(window, true);
@@ -4124,6 +4275,8 @@ void processInput(GLFWwindow *window, float deltaTime) {
     // Ramp stays off for the whole listen, so a refused key does not move another slider.
     if (!g_bindSession.Listening() && !committedThisFrame)
         RampActiveShader(window, deltaTime, textInput);
+    // MIDI is not paused for a text field. A hardware fader should keep moving the target.
+    DrainMidiInput();
 }
 void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
     (void)window;
@@ -4373,6 +4526,7 @@ static void RenderHotReloadPrompt() {
     sceneJson["timelineState"] = g_timelineState; // Uses to_json for TimelineState
     WriteTransitionObject(sceneJson["transition"], g_transitions.Global(), false);
     WriteSceneGlide(sceneJson, g_glidePercent);
+    WriteSceneMidiDevice(sceneJson, g_midiDeviceName);
 
     SeedSceneTracks();
     // Serialize actual effects from g_scene
@@ -4476,6 +4630,19 @@ void LoadScene(const std::string& filePath) {
     g_transitions.Global() = parsed.document.hasTransition ? parsed.document.transition : TransitionSettings{};
     g_glidePercent = ReadSceneGlidePercent(sceneJson);
     ShaderEffect::SetGlidePercent(g_glidePercent);
+    const std::string midiDevice = ReadSceneMidiDevice(sceneJson);
+#ifdef RAYMARCHVIBE_HAS_MIDI
+    // A scene with no device stays on None and does not replace the status line.
+    // A named port is opened, and a missing port falls back to None.
+    if (midiDevice.empty()) {
+        g_midiInput.Close();
+        g_midiDeviceName.clear();
+    } else {
+        OpenMidiDevice(midiDevice);
+    }
+#else
+    g_midiDeviceName = midiDevice;
+#endif
 
     if (!SceneHasShader(parsed.document)) {
         g_editor.SetText("");

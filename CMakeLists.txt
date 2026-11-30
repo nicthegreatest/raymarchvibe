@@ -333,6 +333,12 @@ target_include_directories(glad_lib PUBLIC
 
 find_package(OpenGL)
 find_package(Threads REQUIRED)
+find_package(ALSA)
+if(ALSA_FOUND)
+  message(STATUS "ALSA found: MIDI input enabled")
+else()
+  message(STATUS "ALSA not found: MIDI input disabled")
+endif()
 
 if(RAYMARCHVIBE_ENABLE_SSL)
   find_package(OpenSSL)
@@ -351,6 +357,7 @@ add_executable(RaymarchVibe
   src/SliderGroups.cpp
   src/SliderKeybinds.cpp
   src/SliderGlide.cpp
+  src/MidiMap.cpp
   src/TimelineModel.cpp
   src/PopupTarget.cpp
   src/ShaderEffect.cpp
@@ -439,6 +446,23 @@ target_compile_definitions(RaymarchVibe PRIVATE
   IMGUI_IMPL_OPENGL_LOADER_GLAD
   GLFW_INCLUDE_NONE
 )
+
+# RtMidi stays out of the test target. Without ALSA the app still builds, and MIDI is unavailable.
+if(ALSA_FOUND)
+  target_sources(RaymarchVibe PRIVATE
+    src/MidiInput.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/rtmidi/RtMidi.cpp)
+  set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/rtmidi/RtMidi.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS __LINUX_ALSA__)
+  target_include_directories(RaymarchVibe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/rtmidi)
+  target_compile_definitions(RaymarchVibe PRIVATE RAYMARCHVIBE_HAS_MIDI)
+  if(TARGET ALSA::ALSA)
+    target_link_libraries(RaymarchVibe PRIVATE ALSA::ALSA)
+  else()
+    target_include_directories(RaymarchVibe PRIVATE ${ALSA_INCLUDE_DIRS})
+    target_link_libraries(RaymarchVibe PRIVATE ${ALSA_LIBRARIES})
+  endif()
+endif()
 # Removed CPPHTTPLIB_OPENSSL_SUPPORT from here, it's now conditional
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
@@ -486,12 +510,14 @@ add_executable(RaymarchVibeTests
   tests/test_slider_groups.cpp
   tests/test_slider_keybinds.cpp
   tests/test_slider_glide.cpp
+  tests/test_midi_map.cpp
   tests/output_node_ui_stub.cpp
   src/InputOwnership.cpp
   src/PerformLayout.cpp
   src/SliderGroups.cpp
   src/SliderKeybinds.cpp
   src/SliderGlide.cpp
+  src/MidiMap.cpp
   src/TimelineModel.cpp
   src/PopupTarget.cpp
   src/Utils.cpp

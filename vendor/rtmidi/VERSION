@@ -1,0 +1,6 @@
+RtMidi 6.1.0
+Source: https://github.com/thestk/rtmidi/releases/tag/6.1.0
+Tarball: https://github.com/thestk/rtmidi/releases/download/6.1.0/rtmidi-6.1.0.tar.gz
+SHA-256: 83c4bb79ae813020873b87e09de8dad979ff0994597cfd33f4a6c416e8c7fcd5
+Files: RtMidi.h, RtMidi.cpp, LICENSE (from the 6.1.0 release tarball, not master)
+License: see LICENSE (MIT-style, as shipped by thestk/rtmidi)

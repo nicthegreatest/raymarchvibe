@@ -5,6 +5,7 @@
 #include "ShaderClock.h"
 #include "ShaderParser.h"
 #include "ShaderStateIO.h"
+#include "MidiMap.h"
 #include "SliderGroups.h"
 #include "SliderKeybinds.h"
 #include "ColorPaletteGenerator.h"
@@ -100,6 +101,14 @@ public:
     const SliderKeybindTable& Keybinds() const { return m_keybinds; }
     SliderKeybindTable& Keybinds() { return m_keybinds; }
 
+    // Separate from the keyboard bind session so the two listens do not fight.
+    static void SetPerformMidiUi(MidiLearnSession* session, std::string* status);
+    // Writes the target through SetTarget. A locked slider is left alone.
+    // A text field does not block this. Notes drive checkboxes only.
+    void ApplyMidiEvent(const MidiEvent& event, std::string& status);
+    const MidiBindingTable& MidiBinds() const { return m_midi; }
+    MidiBindingTable& MidiBinds() { return m_midi; }
+
     static void InitializeDummyTexture();
 
 private:
@@ -127,8 +136,13 @@ private:
     void DrawLockButton(const std::string& uniformName);
     void DrawResetButton(ShaderToyUniformControl& control);
     void DrawBindButton(const ShaderToyUniformControl& control);
+    void DrawMidiLearnButton(const ShaderToyUniformControl& control);
     std::string BindCaption(const ShaderToyUniformControl& control) const;
+    std::string MidiLearnCaption(const ShaderToyUniformControl& control) const;
+    std::string MidiBadgeText(const ShaderToyUniformControl& control) const;
+    std::string ClearMidiBinding(const ShaderToyUniformControl& control, const std::string& label);
     void SyncKeybindsToControls();
+    void SyncMidiBindingsToControls();
     void RebuildPaletteFromBase(ShaderToyUniformControl& control);
     void RenderDefineControlsUI();
     void RenderConstControlsUI();
@@ -233,6 +247,9 @@ private:
     // Saved on the effect as a sibling "keybinds" object. Not part of control_state.
     SliderKeybindTable m_keybinds;
     nlohmann::json m_pendingKeybinds;
+    // Saved on the effect as a sibling "midiBindings" object. Not part of control_state.
+    MidiBindingTable m_midi;
+    nlohmann::json m_pendingMidi;
     struct IntGlideDisplayed {
         float displayed = 0.0f;
         int uploaded = 0;
@@ -253,5 +270,7 @@ private:
     static ShaderPinUnlinkFn s_pinUnlink;
     static BindSession* s_bindSession;
     static std::string* s_bindStatus;
+    static MidiLearnSession* s_midiLearn;
+    static std::string* s_midiStatus;
     static float s_glidePercent;
 };

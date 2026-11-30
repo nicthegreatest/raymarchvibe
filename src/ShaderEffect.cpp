@@ -25,6 +25,8 @@ GLuint ShaderEffect::s_dummyTexture = 0;
 ShaderEffect::ShaderPinUnlinkFn ShaderEffect::s_pinUnlink = nullptr;
 BindSession* ShaderEffect::s_bindSession = nullptr;
 std::string* ShaderEffect::s_bindStatus = nullptr;
+MidiLearnSession* ShaderEffect::s_midiLearn = nullptr;
+std::string* ShaderEffect::s_midiStatus = nullptr;
 float ShaderEffect::s_glidePercent = 0.0f;
 
 namespace {
@@ -880,10 +882,20 @@ float BindControlWidth(const std::string& caption) {
     return std::max(height, text);
 }
 
-float ValueRowWidth(float bindWidth) {
+float MidiControlsWidth(const std::string& learnCaption, const std::string& badge) {
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    float width = BindControlWidth(learnCaption);
+    if (!badge.empty())
+        width += gap + BindControlWidth(badge);
+    return width;
+}
+
+float ValueRowWidth(float bindWidth, float midiWidth) {
     const float button = ImGui::GetFrameHeight();
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
-    return std::max(1.0f, ImGui::GetContentRegionAvail().x - 2.0f * button - bindWidth - 3.0f * gap);
+    // L, R, the key-bind button, the MIDI learn button, and the gaps between them.
+    // midiWidth already includes the badge and the gap in front of it.
+    return std::max(1.0f, ImGui::GetContentRegionAvail().x - 2.0f * button - bindWidth - midiWidth - 4.0f * gap);
 }
 
 std::string JoinRampNumbers(const float* values, int count) {
@@ -1128,6 +1140,74 @@ void ShaderEffect::DrawBindButton(const ShaderToyUniformControl& control) {
     }
 }
 
+void ShaderEffect::SetPerformMidiUi(MidiLearnSession* session, std::string* status) {
+    s_midiLearn = session;
+    s_midiStatus = status;
+}
+
+std::string ShaderEffect::MidiLearnCaption(const ShaderToyUniformControl& control) const {
+    if (s_midiLearn != nullptr && s_midiLearn->Listening() && s_midiLearn->NodeId() == id && s_midiLearn->UniformName() == control.name)
+        return "...";
+    return "M";
+}
+
+std::string ShaderEffect::MidiBadgeText(const ShaderToyUniformControl& control) const {
+    const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
+    if (!binding.has_value())
+        return {};
+    if (binding->hasCc)
+        return FormatCcBadge(binding->channel, binding->cc);
+    if (binding->hasNote)
+        return FormatNoteBadge(binding->noteChannel, binding->note);
+    return {};
+}
+
+std::string ShaderEffect::ClearMidiBinding(const ShaderToyUniformControl& control, const std::string& label) {
+    if (s_midiLearn != nullptr && s_midiLearn->Listening() && s_midiLearn->NodeId() == id && s_midiLearn->UniformName() == control.name)
+        s_midiLearn->Cancel();
+    if (!m_midi.Clear(id, control.name))
+        return FormatMidiNoneStatus(label);
+    return FormatMidiClearedStatus(label);
+}
+
+void ShaderEffect::DrawMidiLearnButton(const ShaderToyUniformControl& control) {
+    const std::string caption = MidiLearnCaption(control);
+    const float height = ImGui::GetFrameHeight();
+    const float width = BindControlWidth(caption);
+    const bool listening = caption == "...";
+    if (listening) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    }
+    const std::string button = caption + "###midi";
+    const bool clicked = ImGui::Button(button.c_str(), ImVec2(width, height));
+    if (listening)
+        ImGui::PopStyleColor(2);
+
+    const std::string label = control.metadata.value("label", control.name);
+    if (s_midiLearn != nullptr && s_midiStatus != nullptr) {
+        if (clicked)
+            *s_midiStatus = s_midiLearn->Begin(id, control.name, label);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            *s_midiStatus = ClearMidiBinding(control, label);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("MIDI learn. Click, then move a knob or fader. Esc, or click again, cancels. Right-click to unbind.");
+    }
+
+    const std::string badge = MidiBadgeText(control);
+    if (badge.empty())
+        return;
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    ImGui::SameLine(0.0f, gap);
+    const std::string badgeButton = badge + "###midibadge";
+    ImGui::Button(badgeButton.c_str(), ImVec2(BindControlWidth(badge), height));
+    if (s_midiLearn != nullptr && s_midiStatus != nullptr && ImGui::IsItemClicked(ImGuiMouseButton_Right))
+        *s_midiStatus = ClearMidiBinding(control, label);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Right-click to unbind this MIDI control");
+}
+
 void ShaderEffect::SyncKeybindsToControls() {
     std::vector<std::string> names;
     names.reserve(m_shadertoyUniformControls.size());
@@ -1159,6 +1239,18 @@ void ShaderEffect::SyncKeybindsToControls() {
     dropMissing(m_boolHold);
     dropMissing(m_intGlide);
     dropMissing(m_vecGlide);
+}
+
+void ShaderEffect::SyncMidiBindingsToControls() {
+    std::vector<std::string> names;
+    names.reserve(m_shadertoyUniformControls.size());
+    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls)
+        names.push_back(control.name);
+    if (!m_pendingMidi.is_null()) {
+        LoadMidiBindingsFromJson(m_midi, id, m_pendingMidi, names);
+        m_pendingMidi = nullptr;
+    }
+    m_midi.Retain(id, names);
 }
 
 void ShaderEffect::RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool textInput,
@@ -1243,6 +1335,82 @@ void ShaderEffect::RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool tex
     }
 }
 
+void ShaderEffect::ApplyMidiEvent(const MidiEvent& event, std::string& status) {
+    for (ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+        const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
+        if (!binding.has_value())
+            continue;
+        const bool cc = event.kind == MidiEventKind::Cc;
+        if (cc) {
+            if (!binding->hasCc || binding->channel != event.channel || binding->cc != event.number)
+                continue;
+        } else {
+            if (!binding->hasNote || binding->noteChannel != event.channel || binding->note != event.number)
+                continue;
+            // A note drives a checkbox. Numbers stay CC-only.
+            if (control.glslType != "bool")
+                return;
+        }
+
+        const std::string label = control.metadata.value("label", control.name);
+        m_midi.SetDisplayName(id, control.name, label);
+        const bool locked = m_sliderLocks.IsLocked(id, control.name);
+        if (!cc) {
+            if (!ApplyNoteBool(control.bValue, event.kind == MidiEventKind::NoteOn, locked))
+                return;
+            status = label + "  " + std::string(control.bValue ? "on" : "off") + "  MIDI " + FormatNoteBadge(event.channel, event.number);
+            return;
+        }
+
+        // The target moves. ApplyControlGlide eases the uploaded value, including u_speed's picture.
+        // AdvanceClock still reads the u_speed target.
+        if (control.glslType == "bool") {
+            if (!ApplyCcBool(control.bValue, event.value, locked))
+                return;
+            status = label + "  " + std::string(control.bValue ? "on" : "off") + "  MIDI " + FormatCcBadge(event.channel, event.number);
+            return;
+        }
+        if (control.glslType == "float") {
+            const float before = control.fValue;
+            const float minValue = control.metadata.value("min", 0.0f);
+            const float maxValue = control.metadata.value("max", 1.0f);
+            if (!ApplyCcFloat(control.fValue, event.value, minValue, maxValue, locked))
+                return;
+            if (control.fValue != before)
+                status = label + "  " + FormatRampNumber(control.fValue) + "  MIDI " + FormatCcBadge(event.channel, event.number);
+            return;
+        }
+        if (control.glslType == "int") {
+            const int before = control.iValue;
+            const int minValue = control.metadata.value("min", 0);
+            const int maxValue = control.metadata.value("max", 100);
+            if (!ApplyCcInt(control.iValue, event.value, minValue, maxValue, locked))
+                return;
+            if (control.iValue != before)
+                status = label + "  " + std::to_string(control.iValue) + "  MIDI " + FormatCcBadge(event.channel, event.number);
+            return;
+        }
+        if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
+            const bool color = control.isColor;
+            const float minValue = color ? 0.0f : control.metadata.value("min", 0.0f);
+            const float maxValue = color ? 1.0f : control.metadata.value("max", 1.0f);
+            const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
+            float* values = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
+            const float mapped = MapCcToFloat(event.value, minValue, maxValue);
+            float next[4];
+            for (int index = 0; index < count; ++index)
+                next[index] = mapped;
+            if (!SetTargetComponents(values, next, count, locked))
+                return;
+            if (control.isPalette && control.paletteMode == 1)
+                RebuildPaletteFromBase(control);
+            status = label + "  " + JoinRampNumbers(values, count) + "  MIDI " + FormatCcBadge(event.channel, event.number);
+            return;
+        }
+        return;
+    }
+}
+
 bool ShaderEffect::EditColorValue(ShaderToyUniformControl& control, const std::string& imguiLabel, int components, float itemWidth) {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float used = itemWidth > 0.0f ? itemWidth : ImGui::CalcItemWidth();
@@ -1267,7 +1435,7 @@ bool ShaderEffect::EditColorValue(ShaderToyUniformControl& control, const std::s
 void ShaderEffect::RenderScalarRow(ShaderToyUniformControl& control) {
     const bool locked = m_sliderLocks.IsLocked(id, control.name);
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
-    const float width = ValueRowWidth(BindControlWidth(BindCaption(control)));
+    const float width = ValueRowWidth(BindControlWidth(BindCaption(control)), MidiControlsWidth(MidiLearnCaption(control), MidiBadgeText(control)));
     const std::string valueLabel = WidgetLabel("", "value");
     const float step = control.metadata.value("step", 0.01f);
 
@@ -1320,11 +1488,14 @@ void ShaderEffect::RenderScalarRow(ShaderToyUniformControl& control) {
     DrawResetButton(control);
     ImGui::SameLine(0.0f, gap);
     DrawBindButton(control);
+    ImGui::SameLine(0.0f, gap);
+    DrawMidiLearnButton(control);
 }
 
 void ShaderEffect::RenderOneParsedUniform(ShaderToyUniformControl& control) {
     const std::string label = control.metadata.value("label", control.name);
     m_keybinds.SetDisplayName(id, control.name, label);
+    m_midi.SetDisplayName(id, control.name, label);
     ImGui::PushID(control.name.c_str());
     if (control.isColor && (control.glslType == "vec3" || control.glslType == "vec4")) {
         const int components = control.glslType == "vec4" ? 4 : 3;
@@ -1475,9 +1646,10 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
         ImGui::TextWrapped("%s", label.c_str());
         const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
         const bool locked = m_sliderLocks.IsLocked(id, control.name);
+        const float rowWidth = ValueRowWidth(BindControlWidth(BindCaption(control)), MidiControlsWidth(MidiLearnCaption(control), MidiBadgeText(control)));
         if (locked)
             ImGui::BeginDisabled();
-        EditColorValue(control, WidgetLabel("", "color"), components, ValueRowWidth(BindControlWidth(BindCaption(control))));
+        EditColorValue(control, WidgetLabel("", "color"), components, rowWidth);
         if (locked)
             ImGui::EndDisabled();
         ImGui::SameLine(0.0f, gap);
@@ -1486,6 +1658,8 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
         DrawResetButton(control);
         ImGui::SameLine(0.0f, gap);
         DrawBindButton(control);
+        ImGui::SameLine(0.0f, gap);
+        DrawMidiLearnButton(control);
         return;
     }
 
@@ -1501,6 +1675,8 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
     DrawResetButton(control);
     ImGui::SameLine();
     DrawBindButton(control);
+    ImGui::SameLine();
+    DrawMidiLearnButton(control);
 
     if (expanded) {
         const bool lockBody = m_sliderLocks.IsLocked(id, control.name);
@@ -1990,6 +2166,8 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
     const nlohmann::json previousLegacy = m_deserialized_controls;
     const SliderKeybindTable previousKeybinds = m_keybinds;
     const nlohmann::json previousPendingKeybinds = m_pendingKeybinds;
+    const MidiBindingTable previousMidi = m_midi;
+    const nlohmann::json previousPendingMidi = m_pendingMidi;
     const auto previousIntGlide = m_intGlide;
     const auto previousVecGlide = m_vecGlide;
 
@@ -2034,6 +2212,8 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
         m_deserialized_controls = previousLegacy;
         m_keybinds = previousKeybinds;
         m_pendingKeybinds = previousPendingKeybinds;
+        m_midi = previousMidi;
+        m_pendingMidi = previousPendingMidi;
         m_intGlide = previousIntGlide;
         m_vecGlide = previousVecGlide;
         if (newProgram != 0 && newProgram != previousProgram)
@@ -2102,6 +2282,7 @@ void ShaderEffect::ParseShaderControls() {
     RememberDeclaredDefaults();
     RetainSliderLocks();
     SyncKeybindsToControls();
+    SyncMidiBindingsToControls();
 
     // ===================== PALETTE CONTROL SUMMARY =====================
     // Log palette control summary once per shader load (not on every UI render)
@@ -2229,6 +2410,9 @@ nlohmann::json ShaderEffect::Serialize() const {
     const nlohmann::json keybinds = KeybindsToJson(m_keybinds, id);
     if (!keybinds.empty())
         j["keybinds"] = keybinds;
+    const nlohmann::json midiBindings = MidiBindingsToJson(m_midi, id);
+    if (!midiBindings.empty())
+        j["midiBindings"] = midiBindings;
 
     // Serialize input connections
     nlohmann::json input_ids = nlohmann::json::array();
@@ -2272,6 +2456,10 @@ void ShaderEffect::Deserialize(const nlohmann::json& data) {
     m_pendingKeybinds = nullptr;
     if (data.contains("keybinds"))
         m_pendingKeybinds = data["keybinds"];
+    m_midi = MidiBindingTable{};
+    m_pendingMidi = nullptr;
+    if (data.contains("midiBindings"))
+        m_pendingMidi = data["midiBindings"];
     if (fields.hasControlState) {
         m_carryAfterParse = fields.controls;
     } else if (fields.hasLegacyControls) {
@@ -2363,6 +2551,11 @@ std::unique_ptr<Effect> ShaderEffect::Clone() const {
         newEffect->m_pendingKeybinds = copiedBinds;
     else if (!m_pendingKeybinds.is_null())
         newEffect->m_pendingKeybinds = m_pendingKeybinds;
+    const nlohmann::json copiedMidi = MidiBindingsToJson(m_midi, id);
+    if (!copiedMidi.empty())
+        newEffect->m_pendingMidi = copiedMidi;
+    else if (!m_pendingMidi.is_null())
+        newEffect->m_pendingMidi = m_pendingMidi;
     newEffect->m_colorCycleState = this->m_colorCycleState;
     newEffect->transitionIn = this->transitionIn;
     return newEffect;
