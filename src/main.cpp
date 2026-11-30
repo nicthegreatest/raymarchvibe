@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <vector>
+#include <unordered_set>
 #include <cmath>
 #include <map>
 #include <algorithm>
@@ -29,6 +30,7 @@
 // --- Core App Headers ---
 #include "Effect.h"
 #include "ShaderEffect.h"
+#include "SliderGlide.h"
 #include "ShaderClock.h"
 #include "Renderer.h"
 #include "ShadertoyIntegration.h"
@@ -111,6 +113,7 @@ std::vector<Effect*> GetRenderOrder(const std::vector<Effect*>& activeEffects, s
 
 TextEditor::ErrorMarkers ParseGlslErrorLog(const std::string& log);
 void ClearErrorMarkers();
+static void SwitchPresentedEffect(Effect* target, bool withTransition, bool forceCut);
 static std::string LoadFileContent(const std::string& path, std::string& errorMsg); // Forward declaration
 
 // --- Shader File I/O Helpers (New) ---
@@ -234,6 +237,8 @@ static int g_recordingTicks = -1;
 static PerformLayout g_performLayout;
 static BindSession g_bindSession;
 static std::string g_performKeyStatus;
+// 0–100. 0 is instant. Saved on the scene as "glide". Not per node.
+static float g_glidePercent = 0.0f;
 static bool g_escapeConsumedByBind = false;
 
 static_assert(kBindKeySpace == GLFW_KEY_SPACE, "bind key codes must match GLFW");
@@ -936,6 +941,17 @@ void RenderMenuBar() {
                 config.countSelectionMax = 1;
                 ImGuiFileDialog::Instance()->OpenDialog("LoadShaderDlgKey", "Choose Shader File", ".frag,.fs,.glsl,.*", config);
             }
+            {
+                // Shadertoy Mode for the shader shown in the Perform panel (moved out of the panel).
+                auto* stNode = dynamic_cast<ShaderEffect*>(FindEffectById(g_performLayout.ActiveNodeId()));
+                bool stMode = stNode && stNode->IsShadertoyMode();
+                if (ImGui::MenuItem("Shadertoy Mode", nullptr, &stMode, stNode != nullptr)) {
+                    stNode->SetShadertoyMode(stMode);
+                    stNode->ApplyShaderCode(stNode->GetShaderSource());
+                    g_consoleLog = stNode->GetCompileErrorLog();
+                }
+                ImGui::Separator();
+            }
             bool canSave = (g_selectedEffect && dynamic_cast<ShaderEffect*>(g_selectedEffect));
             if (ImGui::MenuItem("Save Shader", nullptr, false, canSave)) {
                 if (g_editorSession.BoundNodeId() == (g_selectedEffect ? g_selectedEffect->id : -1))
@@ -1166,12 +1182,16 @@ void RenderMenuBar() {
             if (!newEffect->GetCompileErrorLog().empty() && newEffect->GetCompileErrorLog().find("Successfully") == std::string::npos && newEffect->GetCompileErrorLog().find("applied successfully") == std::string::npos) {
                 g_consoleLog = "Error loading shader " + justFileName + " into new effect. Log: " + newEffect->GetCompileErrorLog();
             } else {
-                // Add the node beside the current document. Do not switch the editor or the selection.
+                // File > Load Shader adds the node and switches to it straight away (Nic, 2026-11-30),
+                // using the normal transition. Graph selection is cleared so it cannot pull the old node back.
                 const int addedId = newEffect->id;
+                Effect* added = newEffect.get();
                 g_scene.push_back(std::move(newEffect));
                 g_editorSession.NoteAddedNode(addedId);
-                g_performLayout.AddNodeWithoutSwitch(addedId);
-                g_consoleLog = "Loaded shader '" + justFileName + "' into a new effect.";
+                ImNodes::ClearNodeSelection();
+                SwitchPresentedEffect(added, true, false);
+                g_performLayout.AssignActiveNode(addedId);
+                g_consoleLog = "Loaded shader '" + justFileName + "' and switched to it.";
             }
         } else {
             rememberShaderLoadDirectory(ImGuiFileDialog::Instance()->GetCurrentPath());
@@ -1391,6 +1411,35 @@ static std::string EditorTextForShader(const ShaderEffect& shader) {
     if (!shader.LastApplyCommitted() && !shader.UnappliedDraft().empty())
         return shader.UnappliedDraft();
     return shader.GetShaderSource();
+}
+
+// Make `target` the shown shader: optional blend from the current one, then bind the editor to it.
+// Used by a Graph node click and by File > Load Shader.
+static void SwitchPresentedEffect(Effect* target, bool withTransition, bool forceCut) {
+    if (!target)
+        return;
+    if (withTransition) {
+        bool outputBefore = false;
+        PresentedEffect(&outputBefore);
+        Effect* outgoing = g_transitions.IsActive() ? g_transitions.Target() : g_lastShownEffect;
+        g_selectedEffect = target;
+        bool outputAfter = false;
+        PresentedEffect(&outputAfter);
+        if (!outputBefore && !outputAfter)
+            g_transitions.OnPresentedChanged(outgoing, target, forceCut);
+    } else {
+        g_selectedEffect = target;
+    }
+    if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
+        const std::string shown = EditorTextForShader(*se);
+        g_editor.SetText(shown);
+        g_editorSession.BindShader(se->id, se->GetSourceFilePath(), shown);
+        ClearErrorMarkers();
+        const std::string& compileLog = se->GetCompileErrorLog();
+        if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos) {
+            g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
+        }
+    }
 }
 
 void RenderTimelineWindow() {
@@ -1750,29 +1799,7 @@ void RenderGraphWindow() {
             const bool nodePickChanged = node_id != lastNodeEditorSelection;
             lastNodeEditorSelection = node_id;
             if (g_selectedEffect != current_effect) {
-                if (nodePickChanged) {
-                    bool outputBefore = false;
-                    PresentedEffect(&outputBefore);
-                    Effect* outgoing = g_transitions.IsActive() ? g_transitions.Target() : g_lastShownEffect;
-                    const bool forceCut = ImGui::GetIO().KeyShift;
-                    g_selectedEffect = current_effect;
-                    bool outputAfter = false;
-                    PresentedEffect(&outputAfter);
-                    if (!outputBefore && !outputAfter)
-                        g_transitions.OnPresentedChanged(outgoing, current_effect, forceCut);
-                } else {
-                    g_selectedEffect = current_effect;
-                }
-                if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
-                    const std::string shown = EditorTextForShader(*se);
-                    g_editor.SetText(shown);
-                    g_editorSession.BindShader(se->id, se->GetSourceFilePath(), shown);
-                    ClearErrorMarkers();
-                    const std::string& compileLog = se->GetCompileErrorLog();
-                    if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos) {
-                        g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
-                    }
-                }
+                SwitchPresentedEffect(current_effect, nodePickChanged, ImGui::GetIO().KeyShift);
             }
             g_performLayout.ClickNode(current_effect->id);
         } else {
@@ -1819,13 +1846,16 @@ void RenderPerformPanel() {
     const float footer = ImGui::GetFrameHeightWithSpacing();
     ImGui::BeginChild("##performbody", ImVec2(0.0f, -footer), false);
 
-    if (ImGui::Button("?"))
-        g_performLayout.ToggleHelp();
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Help (F6)");
-    ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Help");
+    ImGui::TextUnformatted("Glide");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys still ramp the target.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##performGlide", &g_glidePercent, 0.0f, 100.0f, "%.0f%%");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys still ramp the target.");
+    g_glidePercent = ClampGlidePercent(g_glidePercent);
 
     Effect* effect = FindEffectById(g_performLayout.ActiveNodeId());
     if (!effect) {
@@ -1835,12 +1865,6 @@ void RenderPerformPanel() {
         ImGui::PushID(effect->id);
         if (auto* shaderNode = dynamic_cast<ShaderEffect*>(effect))
             shaderNode->SetInterfaceEpoch(g_sceneEpoch.current);
-
-        char name_buffer[128];
-        strncpy(name_buffer, effect->GetEffectName().c_str(), sizeof(name_buffer) - 1);
-        name_buffer[sizeof(name_buffer) - 1] = '\0';
-        if (ImGui::InputText("Name", name_buffer, sizeof(name_buffer)))
-            effect->SetEffectName(name_buffer);
 
         effect->RenderUI();
         ImGui::PopID();
@@ -1865,7 +1889,7 @@ void RenderHelpWindow() {
         return;
     }
 
-    ImGui::TextWrapped("The picture fills the window. Sliders for the active shader are in the Perform panel. Source path and compile info are under Details, closed until you open them.");
+    ImGui::TextWrapped("The picture fills the window. Sliders for the active shader are in the Perform panel. Shadertoy Mode is in the File menu and the Shader Editor; source path and compile output are in the Shader Editor and Console.");
     ImGui::Separator();
     ImGui::TextUnformatted("Shortcuts");
     ImGui::BulletText("F1: Start or stop recording");
@@ -1880,6 +1904,7 @@ void RenderHelpWindow() {
     ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse), right-click resets, L locks");
     ImGui::BulletText("B binds two keys. Click B, press the down key, then the up key. Esc cancels. Right-click B uses the next free pair: Q/E, R/F, T/G, Y/H, U/J");
     ImGui::BulletText("Hold a bound key to move that slider. A full range takes about 3 seconds. Shift is 10x slower, Ctrl is 4x faster. Ctrl wins if both are held");
+    ImGui::BulletText("Glide, in the Perform header, eases the picture toward the sliders. 0 is instant. Higher values catch up more slowly, and 100%% settles in about 2 seconds. Keys still ramp the target; the picture follows");
     ImGui::BulletText("A locked slider ignores its keys. Typing in a text field does not move sliders or finish a bind");
     ImGui::BulletText("W, A, S, and D are reserved for the camera. F1-F7, F11, F12, Space, and Escape are reserved too");
     ImGui::Separator();
@@ -3813,6 +3838,28 @@ int main(int argc, char** argv) {
                 g_consoleLog = orderError;
             renderQueue.clear();
         }
+        // Only render what can reach the screen: the shown node, everything wired into it,
+        // and both sides of a running blend. Idle Graph nodes cost no GPU time (Nic, 2026-11-30).
+        if (!renderQueue.empty()) {
+            std::vector<Effect*> needed;
+            Effect* shown = PresentedEffect(nullptr);
+            needed.push_back(shown ? shown : renderQueue.back());
+            if (g_transitions.IsActive()) {
+                needed.push_back(g_transitions.Source());
+                needed.push_back(g_transitions.Target());
+            }
+            std::unordered_set<Effect*> keep;
+            while (!needed.empty()) {
+                Effect* e = needed.back();
+                needed.pop_back();
+                if (!e || !keep.insert(e).second)
+                    continue;
+                for (int pin = 0; pin < e->GetInputPinCount(); ++pin)
+                    needed.push_back(e->GetInputEffect(pin));
+            }
+            renderQueue.erase(std::remove_if(renderQueue.begin(), renderQueue.end(),
+                [&keep](Effect* e) { return keep.count(e) == 0; }), renderQueue.end());
+        }
         float audioAmp = g_enableAudioLink ? g_audioSystem.GetCurrentAmplitude() : 0.0f;
         const auto& audioBands = g_audioSystem.GetAudioBands();
         const auto& audioBandsAtt = g_audioSystem.GetAudioBandsAtt();
@@ -3838,6 +3885,7 @@ int main(int argc, char** argv) {
         // Held refreshes during a recording repeat the last picture. Running the
         // shader again would advance feedback effects between saved frames.
         if (!realtimeRecording || recordTick) {
+        ShaderEffect::SetGlidePercent(g_glidePercent);
         for (Effect* effect_ptr : renderQueue) {
             if(auto* se = dynamic_cast<ShaderEffect*>(effect_ptr)) {
                 se->SetDisplayResolution(SCR_WIDTH, SCR_HEIGHT);
@@ -4324,6 +4372,7 @@ static void RenderHotReloadPrompt() {
         // Serialize TimelineState
     sceneJson["timelineState"] = g_timelineState; // Uses to_json for TimelineState
     WriteTransitionObject(sceneJson["transition"], g_transitions.Global(), false);
+    WriteSceneGlide(sceneJson, g_glidePercent);
 
     SeedSceneTracks();
     // Serialize actual effects from g_scene
@@ -4361,6 +4410,13 @@ void LoadScene(const std::string& filePath) {
     }
     std::stringstream buffer;
     buffer << input.rdbuf();
+
+    nlohmann::json sceneJson;
+    try {
+        sceneJson = nlohmann::json::parse(buffer.str());
+    } catch (const nlohmann::json::exception&) {
+        sceneJson = nlohmann::json();
+    }
 
     const ParseResult parsed = ParseSceneText(buffer.str(), [](const std::string& path) {
         std::error_code ec;
@@ -4418,6 +4474,8 @@ void LoadScene(const std::string& filePath) {
     if (parsed.document.hasTimeline)
         g_timelineState = parsed.document.timeline;
     g_transitions.Global() = parsed.document.hasTransition ? parsed.document.transition : TransitionSettings{};
+    g_glidePercent = ReadSceneGlidePercent(sceneJson);
+    ShaderEffect::SetGlidePercent(g_glidePercent);
 
     if (!SceneHasShader(parsed.document)) {
         g_editor.SetText("");

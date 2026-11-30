@@ -8,6 +8,7 @@
 #include "SliderGroups.h"
 #include "SliderKeybinds.h"
 #include "ColorPaletteGenerator.h"
+#include <array>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -91,6 +92,9 @@ public:
 
     // The Perform panel and the main loop share one bind session and one status line.
     static void SetPerformBindUi(BindSession* session, std::string* status);
+    // 0–100. 0 is instant. Shared by every shader node.
+    static void SetGlidePercent(float percent);
+    static float GlidePercent();
     void RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool textInput,
         bool (*keyDown)(int key, void* user), void* user, std::string& status);
     const SliderKeybindTable& Keybinds() const { return m_keybinds; }
@@ -114,6 +118,8 @@ private:
     void RetainSliderLocks();
     void ResetUniformToDeclared(ShaderToyUniformControl& control);
     void RenderOneParsedUniform(ShaderToyUniformControl& control);
+    void ApplyControlGlide();
+    static bool GlideActive();
     void RenderScalarRow(ShaderToyUniformControl& control);
     void HandleUniformHover(ShaderToyUniformControl& control, bool hovered, int componentIndex);
     void ClaimPerformWheel();
@@ -227,6 +233,13 @@ private:
     // Saved on the effect as a sibling "keybinds" object. Not part of control_state.
     SliderKeybindTable m_keybinds;
     nlohmann::json m_pendingKeybinds;
+    struct IntGlideDisplayed {
+        float displayed = 0.0f;
+        int uploaded = 0;
+    };
+    // Internal float while an int target glides. Not saved.
+    std::map<std::string, IntGlideDisplayed> m_intGlide;
+    std::map<std::string, std::array<float, 4>> m_vecGlide;
     std::map<std::string, float> m_intRampAccum;
     // Last wheel component. Missing means the keyboard ramps the first component. -1 means every component.
     std::map<std::string, int> m_vecRampComponent;
@@ -240,4 +253,5 @@ private:
     static ShaderPinUnlinkFn s_pinUnlink;
     static BindSession* s_bindSession;
     static std::string* s_bindStatus;
+    static float s_glidePercent;
 };

@@ -21,6 +21,7 @@ void TestFramebufferAlloc();
 void TestPerformLayout();
 void TestSliderGroups();
 void TestSliderKeybinds();
+void TestSliderGlide();
 
 int main() {
     TestGraph();
@@ -42,6 +43,7 @@ int main() {
     TestPerformLayout();
     TestSliderGroups();
     TestSliderKeybinds();
+    TestSliderGlide();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

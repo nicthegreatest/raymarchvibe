@@ -30,6 +30,7 @@ public:
 
     bool IsActive() const { return m_active; }
     Effect* Target() const { return m_to; }
+    Effect* Source() const { return m_from; }
 
     // Draws the blend into a reused FBO. Returns that texture, or 0 when the caller
     // should show the presented node directly (cut, finished, or failed).

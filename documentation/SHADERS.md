@@ -314,13 +314,16 @@ Hover an unlocked slider and roll the wheel to nudge it. Shift is a fine step (0
 
 The B button binds two keys. Click it, press the down key, then the up key. Esc cancels. Right-click B uses the next free pair of Q/E, R/F, T/G, Y/H, and U/J. Holding a bound key moves the control across its range in about 3 seconds. Shift is ten times slower and Ctrl is four times faster. An integer moves in whole steps (Ctrl steps by 10). A bool's down key turns it off and its up key turns it on. A colour or vector moves the channel last nudged by the wheel, or the first channel if the wheel has not touched it. The pairs are saved in the scene on that shader. W, A, S, and D are not used, so they stay free for the camera.
 
+The Perform header has a Glide slider from 0 to 100%. It is saved on the scene as `glide`. 0% is instant. 100% eases every slider toward its target with a 2 second time constant. The handle stays on the target. Held keys still move that target at the ramp rate above; Glide only eases the value the shader sees, so the ramp is not smoothed twice. A checkbox switches at once. A colour or other vector eases one channel at a time. `u_speed` still scales the clock from the target.
+
 #### Color Picker (`"widget":"color"`)
 - **Applicable types:** `vec3`, `vec4`
 
 #### Smoothing (`"smooth":true`)
 - **Optional parameter:** `smooth` (default: `false`)
 - **Applicable types:** `float`
-- When set to `true`, the uploaded value eases toward the slider value by 5 % of the remaining gap **per frame** (`fCurrentValue += (fValue - fCurrentValue) * 0.05f`, `src/ShaderEffect.cpp:231–234`): about 0.3 s to settle 63 % at 60 fps, slower at lower frame rates. This creates a more organic and less jarring visual transition.
+- When set to `true`, and the Perform Glide control is at 0, the uploaded value eases toward the slider value by 5 % of the remaining gap **per frame** (`fCurrentValue += (fValue - fCurrentValue) * 0.05f`): about 0.3 s to settle 63 % at 60 fps, slower at lower frame rates. This creates a more organic and less jarring visual transition.
+- When Glide is above 0, that per-frame step does not run. Glide eases the uploaded value instead, including on a float that also has `"smooth":true`, so the two do not stack. Glide uses the frame time. 100% is a 2 second time constant.
 - Smoothing does not make discontinuous parameters safe. Changing a value that is multiplied by `iTime` (a camera speed, say) still sweeps the scene through a huge distance while it eases. Smooth sliders that scale *amounts*, not *rates × time*.
 
 ```glsl
@@ -519,7 +522,7 @@ Some control names are read by the app itself, not only by your shader:
 
 | Name | What the app does with it | Source |
 |---|---|---|
-| `u_speed` (float) | **Scales the clock.** Shader time moves by this frame's step times the raw slider value (`"smooth"` does not apply), and that time is uploaded as `iTime`. With Timeline Master Control on, the step is the playhead movement (pause is zero, scrub and loop can go backwards, Reset sets the time to 0). With it off, the step is the frame delta. Changing the slider does not jump `iTime`. A shader without `u_speed` uses 1.0. | `ShaderEffect::AdvanceClock` |
+| `u_speed` (float) | **Scales the clock.** Shader time moves by this frame's step times the raw slider target (`"smooth"` and Perform Glide do not apply), and that time is uploaded as `iTime`. With Timeline Master Control on, the step is the playhead movement (pause is zero, scrub and loop can go backwards, Reset sets the time to 0). With it off, the step is the frame delta. Changing the slider does not jump `iTime`. A shader without `u_speed` uses 1.0. | `ShaderEffect::AdvanceClock` |
 | `u_objectColor` (vec3) | When the effect's colour-cycle option is enabled, it is overwritten every frame with the cycling gradient colour | `src/ShaderEffect.cpp:241–253` |
 
 Consequences:

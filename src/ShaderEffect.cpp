@@ -1,4 +1,5 @@
 #include "ShaderEffect.h"
+#include "SliderGlide.h"
 #include "EffectGraph.h"
 #include "EditorSession.h"
 #include "PopupTarget.h"
@@ -24,6 +25,7 @@ GLuint ShaderEffect::s_dummyTexture = 0;
 ShaderEffect::ShaderPinUnlinkFn ShaderEffect::s_pinUnlink = nullptr;
 BindSession* ShaderEffect::s_bindSession = nullptr;
 std::string* ShaderEffect::s_bindStatus = nullptr;
+float ShaderEffect::s_glidePercent = 0.0f;
 
 namespace {
 
@@ -432,8 +434,8 @@ void ShaderEffect::SetShadertoyMode(bool mode) {
 }
 
 void ShaderEffect::AdvanceClock(const ShaderClockStep& step) {
-    // Same read Update used: the raw fValue, last control named u_speed wins.
-    // "smooth" eases fCurrentValue and does not scale the clock.
+    // The clock uses the target (fValue). Per-uniform "smooth" and Perform Glide
+    // both ease what is uploaded and do not scale the clock.
     // A missing control, including one hidden because its #if branches can't be
     // told apart, leaves speed at 1.0. That is the same as a shader with no u_speed.
     float speed = 1.0f;
@@ -447,14 +449,8 @@ void ShaderEffect::AdvanceClock(const ShaderClockStep& step) {
 
 void ShaderEffect::Update(float currentTime) {
     (void)currentTime;
-    for (auto& control : m_shadertoyUniformControls) {
-        if (control.smooth) {
-            if (control.glslType == "float") {
-                control.fCurrentValue += (control.fValue - control.fCurrentValue) * 0.05f;
-            }
-            // Add smoothing for other types here if needed
-        }
-    }
+    // Colour cycle and palette sync write targets. Glide runs after them so this
+    // frame eases toward the target they just set.
 
     if (m_colorCycleState.isEnabled) {
         m_colorCycleState.cycleTime += m_deltaTime * m_colorCycleState.speed;
@@ -474,6 +470,80 @@ void ShaderEffect::Update(float currentTime) {
     // REAL-TIME PALETTE SYNCHRONIZATION
     // Continuously sync secondary palette controls from primary gradients
     updatePaletteSync();
+    ApplyControlGlide();
+}
+
+bool ShaderEffect::GlideActive() {
+    return GlideTauFromPercent(s_glidePercent) > 0.0f;
+}
+
+void ShaderEffect::SetGlidePercent(float percent) {
+    s_glidePercent = ClampGlidePercent(percent);
+}
+
+float ShaderEffect::GlidePercent() {
+    return s_glidePercent;
+}
+
+void ShaderEffect::ApplyControlGlide() {
+    // Hold-to-ramp already wrote the target this frame. This step is the only ease.
+    // The old per-frame "smooth" factor runs only while Glide is off, and only for floats.
+    const float tau = GlideTauFromPercent(s_glidePercent);
+    const bool gliding = tau > 0.0f;
+    for (ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+        if (control.glslType == "float") {
+            const float minValue = control.metadata.value("min", 0.0f);
+            const float maxValue = control.metadata.value("max", 1.0f);
+            const FloatEaseSample step = AdvanceFloatValue(control.fCurrentValue, control.fValue, m_deltaTime, tau,
+                control.smooth, minValue, maxValue);
+            control.fCurrentValue = step.displayed;
+            continue;
+        }
+        if (control.glslType == "bool")
+            continue;
+        if (control.glslType == "int") {
+            const int minValue = control.metadata.value("min", 0);
+            const int maxValue = control.metadata.value("max", 100);
+            auto found = m_intGlide.find(control.name);
+            if (found == m_intGlide.end()) {
+                IntGlideDisplayed seeded;
+                seeded.displayed = static_cast<float>(control.iValue);
+                seeded.uploaded = control.iValue;
+                found = m_intGlide.emplace(control.name, seeded).first;
+            }
+            IntGlideDisplayed& memory = found->second;
+            if (!gliding) {
+                memory.displayed = static_cast<float>(control.iValue);
+                memory.uploaded = control.iValue;
+            } else {
+                const IntGlideSample step = StepIntGlide(memory.displayed, control.iValue, m_deltaTime, tau, minValue, maxValue);
+                memory.displayed = step.displayed;
+                memory.uploaded = step.uploaded;
+            }
+            continue;
+        }
+        const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : control.glslType == "vec3" ? 3 : 0;
+        if (count == 0)
+            continue;
+        float* values = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
+        auto found = m_vecGlide.find(control.name);
+        if (found == m_vecGlide.end()) {
+            std::array<float, 4> seeded = {0.0f, 0.0f, 0.0f, 0.0f};
+            for (int index = 0; index < count; ++index)
+                seeded[static_cast<size_t>(index)] = values[index];
+            found = m_vecGlide.emplace(control.name, seeded).first;
+        }
+        std::array<float, 4>& displayed = found->second;
+        const float minValue = control.isColor ? 0.0f : control.metadata.value("min", 0.0f);
+        const float maxValue = control.isColor ? 1.0f : control.metadata.value("max", 1.0f);
+        for (int index = 0; index < count; ++index) {
+            float& channel = displayed[static_cast<size_t>(index)];
+            if (!gliding)
+                channel = values[index];
+            else
+                channel = StepGlide(channel, values[index], m_deltaTime, tau, minValue, maxValue).displayed;
+        }
+    }
 }
 
 void ShaderEffect::Render() {
@@ -503,22 +573,40 @@ void ShaderEffect::Render() {
     }
 
     // Set uniforms from parsed controls. A location from an older program is not uploaded.
+    // Glide uploads the eased value. With Glide off, a "smooth" float still uploads
+    // fCurrentValue and every other control uploads its target, as before.
+    const bool gliding = GlideActive();
     for (auto& control : m_shadertoyUniformControls) {
         if (control.location != -1 && control.programGeneration == m_programGeneration) {
             if (control.glslType == "float") {
-                if (control.smooth) {
-                    glUniform1f(control.location, control.fCurrentValue);
-                } else {
-                    glUniform1f(control.location, control.fValue);
-                }
+                const float uploaded = (gliding || control.smooth) ? control.fCurrentValue : control.fValue;
+                glUniform1f(control.location, uploaded);
             } else if (control.glslType == "int") {
-                glUniform1i(control.location, control.iValue);
-            } else if (control.glslType == "vec2") {
-                glUniform2fv(control.location, 1, control.v2Value);
-            } else if (control.glslType == "vec3") {
-                glUniform3fv(control.location, 1, control.v3Value);
-            } else if (control.glslType == "vec4") {
-                glUniform4fv(control.location, 1, control.v4Value);
+                int uploaded = control.iValue;
+                if (gliding) {
+                    const auto found = m_intGlide.find(control.name);
+                    if (found != m_intGlide.end())
+                        uploaded = found->second.uploaded;
+                }
+                glUniform1i(control.location, uploaded);
+            } else if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
+                const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
+                const float* source = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
+                float stored[4];
+                if (gliding) {
+                    const auto found = m_vecGlide.find(control.name);
+                    if (found != m_vecGlide.end()) {
+                        for (int index = 0; index < count; ++index)
+                            stored[index] = found->second[static_cast<size_t>(index)];
+                        source = stored;
+                    }
+                }
+                if (count == 2)
+                    glUniform2fv(control.location, 1, source);
+                else if (count == 4)
+                    glUniform4fv(control.location, 1, source);
+                else
+                    glUniform3fv(control.location, 1, source);
             } else if (control.glslType == "bool") {
                 glUniform1i(control.location, control.bValue);
             }
@@ -681,23 +769,13 @@ static GLuint CreateShaderProgram(GLuint vertexShaderID, GLuint fragmentShaderID
 }
 
 void ShaderEffect::RenderUI() {
-    // Path and compile text start closed so the Perform panel stays on the sliders.
-    if (ImGui::CollapsingHeader("Details##ShaderEffectDetails")) {
-        if (!m_shaderLoaded && !m_compileErrorLog.empty()) {
-            ImGui::TextColored(ImVec4(1.f, 0.f, 0.f, 1.f), "Shader Error:");
-            ImGui::TextWrapped("%s", m_compileErrorLog.c_str());
-        }
-        ImGui::Text("ID: %d", id);
-        ImGui::Text("Effect: %s", name.c_str());
-        ImGui::Text("Source: %s", m_shaderFilePath.c_str());
+    // The Perform panel stays on the sliders: no details or Shadertoy toggle here
+    // (Shadertoy Mode lives in File and the Shader Editor). Compile errors still show.
+    if (!m_shaderLoaded && !m_compileErrorLog.empty()) {
+        ImGui::TextColored(ImVec4(1.f, 0.f, 0.f, 1.f), "Shader Error:");
+        ImGui::TextWrapped("%s", m_compileErrorLog.c_str());
+        ImGui::Separator();
     }
-
-    bool currentShadertoyMode = m_isShadertoyMode;
-    if (ImGui::Checkbox("Shadertoy Mode", &currentShadertoyMode)) {
-        SetShadertoyMode(currentShadertoyMode);
-        ApplyShaderCode(m_shaderSourceCode);
-    }
-    ImGui::Separator();
 
     if (ImGui::CollapsingHeader("Inputs##EffectInputs")) {
         for (size_t i = 0; i < m_inputs.size(); ++i) {
@@ -910,9 +988,15 @@ void ShaderEffect::ResetUniformToDeclared(ShaderToyUniformControl& control) {
     const auto found = m_declaredDefaults.find(control.name);
     if (found == m_declaredDefaults.end())
         return;
+    // The target becomes the declared default even when the slider is locked.
+    // While Glide is on, the displayed float stays put and eases there. Int and
+    // vector displayed values live in the glide maps, which this does not clear.
+    const float keptDisplayed = control.fCurrentValue;
     SliderValueState live = ShaderValueStateFrom(control);
     ApplyDeclaredSliderValue(live, found->second);
     ApplyShaderValueState(control, live);
+    if (GlideActive())
+        control.fCurrentValue = keptDisplayed;
     control.generatedPalette.clear();
     control.gradientColors.clear();
     ++control.paletteRevision;
@@ -944,12 +1028,14 @@ void ShaderEffect::HandleUniformHover(ShaderToyUniformControl& control, bool hov
         return;
     const NudgeModifier modifier = NudgeModifierFromKeys(ImGui::GetIO().KeyShift, ImGui::GetIO().KeyCtrl);
     if (control.glslType == "bool") {
-        // One notch toggles. Zero notches leave the checkbox alone.
+        // One notch toggles. Zero notches leave the checkbox alone. Bools do not glide.
         control.bValue = NudgeBool(control.bValue, notches);
     } else if (control.glslType == "int") {
-        control.iValue = NudgeInt(control.iValue, control.metadata.value("min", 0), control.metadata.value("max", 100), modifier, notches);
+        const int next = NudgeInt(control.iValue, control.metadata.value("min", 0), control.metadata.value("max", 100), modifier, notches);
+        SetTarget(control.iValue, next, locked);
     } else if (control.glslType == "float") {
-        control.fValue = NudgeFloat(control.fValue, control.metadata.value("min", 0.0f), control.metadata.value("max", 1.0f), modifier, notches);
+        const float next = NudgeFloat(control.fValue, control.metadata.value("min", 0.0f), control.metadata.value("max", 1.0f), modifier, notches);
+        SetTarget(control.fValue, next, locked);
     } else if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
         // Drag rows nudge the component under the cursor. Colour editors nudge every channel in 0..1.
         const bool color = control.isColor;
@@ -957,7 +1043,11 @@ void ShaderEffect::HandleUniformHover(ShaderToyUniformControl& control, bool hov
         const float maxValue = color ? 1.0f : control.metadata.value("max", 1.0f);
         const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
         float* values = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
-        NudgeFloatComponents(values, count, color ? -1 : componentIndex, minValue, maxValue, modifier, notches);
+        float next[4];
+        for (int index = 0; index < count; ++index)
+            next[index] = values[index];
+        NudgeFloatComponents(next, count, color ? -1 : componentIndex, minValue, maxValue, modifier, notches);
+        SetTargetComponents(values, next, count, locked);
         // Colour editors nudge every channel, so the keyboard keeps that as "all" (-1).
         m_vecRampComponent[control.name] = color ? -1 : componentIndex;
         if (control.isPalette && control.paletteMode == 1)
@@ -1067,6 +1157,8 @@ void ShaderEffect::SyncKeybindsToControls() {
     dropMissing(m_intRampAccum);
     dropMissing(m_vecRampComponent);
     dropMissing(m_boolHold);
+    dropMissing(m_intGlide);
+    dropMissing(m_vecGlide);
 }
 
 void ShaderEffect::RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool textInput,
@@ -1112,19 +1204,21 @@ void ShaderEffect::RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool tex
             continue;
         const int direction = upHeld ? 1 : -1;
         const int key = upHeld ? pair->up : pair->down;
+        // Ramp the target only. ApplyControlGlide eases the uploaded value on
+        // the same frame, so the ramp rate itself is not smoothed.
 
         if (control.glslType == "float") {
             const float minValue = control.metadata.value("min", 0.0f);
             const float maxValue = control.metadata.value("max", 1.0f);
             const FloatRamp ramp = RampFloat(control.fValue, minValue, maxValue, modifier, direction, deltaTime, false, false);
-            control.fValue = ramp.value;
+            SetTarget(control.fValue, ramp.value, locked);
             status = FormatMovedStatus(label, FormatRampNumber(control.fValue), key);
         } else if (control.glslType == "int") {
             const int minValue = control.metadata.value("min", 0);
             const int maxValue = control.metadata.value("max", 100);
             float& accumulated = m_intRampAccum[control.name];
             const IntRamp ramp = RampInt(control.iValue, minValue, maxValue, modifier, direction, deltaTime, accumulated, false, false);
-            control.iValue = ramp.value;
+            SetTarget(control.iValue, ramp.value, locked);
             accumulated = ramp.accumulated;
             status = FormatMovedStatus(label, std::to_string(control.iValue), key);
         } else if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
@@ -1137,8 +1231,12 @@ void ShaderEffect::RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool tex
             int component = RampComponentToUse(remembered != m_vecRampComponent.end(), remembered == m_vecRampComponent.end() ? 0 : remembered->second);
             if (component >= count)
                 component = 0;
-            const ComponentRamp ramp = RampFloatComponents(values, count, component, minValue, maxValue, modifier, direction, deltaTime, false, false);
-            if (ramp.changed && control.isPalette && control.paletteMode == 1)
+            float next[4];
+            for (int index = 0; index < count; ++index)
+                next[index] = values[index];
+            const ComponentRamp ramp = RampFloatComponents(next, count, component, minValue, maxValue, modifier, direction, deltaTime, false, false);
+            const bool wrote = SetTargetComponents(values, next, count, locked);
+            if (ramp.changed && wrote && control.isPalette && control.paletteMode == 1)
                 RebuildPaletteFromBase(control);
             status = FormatMovedStatus(label, JoinRampNumbers(values, count), key);
         }
@@ -1151,11 +1249,15 @@ bool ShaderEffect::EditColorValue(ShaderToyUniformControl& control, const std::s
     if (itemWidth > 0.0f)
         ImGui::SetNextItemWidth(itemWidth);
     const ImGuiColorEditFlags flags = ImGuiColorEditFlags_NoOptions;
+    float* live = components == 4 ? control.v4Value : control.v3Value;
+    float target[4] = {live[0], live[1], live[2], components == 4 ? live[3] : 0.0f};
     bool changed = false;
     if (components == 3)
-        changed = ImGui::ColorEdit3(imguiLabel.c_str(), control.v3Value, flags);
+        changed = ImGui::ColorEdit3(imguiLabel.c_str(), target, flags);
     else
-        changed = ImGui::ColorEdit4(imguiLabel.c_str(), control.v4Value, flags);
+        changed = ImGui::ColorEdit4(imguiLabel.c_str(), target, flags);
+    if (changed)
+        SetTargetComponents(live, target, components, m_sliderLocks.IsLocked(id, control.name));
     const ImVec2 corner(origin.x + used, ImGui::GetItemRectMax().y);
     const bool hovered = ImGui::IsMouseHoveringRect(origin, corner, true) && ImGui::IsWindowHovered();
     HandleUniformHover(control, hovered, -1);
@@ -1175,20 +1277,30 @@ void ShaderEffect::RenderScalarRow(ShaderToyUniformControl& control) {
     if (control.glslType == "bool") {
         ImGui::Checkbox(valueLabel.c_str(), &control.bValue);
     } else if (control.glslType == "float") {
+        float target = control.fValue;
         ImGui::SetNextItemWidth(width);
-        ImGui::SliderFloat(valueLabel.c_str(), &control.fValue, control.metadata.value("min", 0.0f), control.metadata.value("max", 1.0f));
+        if (ImGui::SliderFloat(valueLabel.c_str(), &target, control.metadata.value("min", 0.0f), control.metadata.value("max", 1.0f)))
+            SetTarget(control.fValue, target, locked);
     } else if (control.glslType == "int") {
+        int target = control.iValue;
         ImGui::SetNextItemWidth(width);
-        ImGui::SliderInt(valueLabel.c_str(), &control.iValue, control.metadata.value("min", 0), control.metadata.value("max", 100));
+        if (ImGui::SliderInt(valueLabel.c_str(), &target, control.metadata.value("min", 0), control.metadata.value("max", 100)))
+            SetTarget(control.iValue, target, locked);
     } else if (control.glslType == "vec2") {
+        float target[2] = {control.v2Value[0], control.v2Value[1]};
         ImGui::SetNextItemWidth(width);
-        ImGui::DragFloat2(valueLabel.c_str(), control.v2Value, step);
+        if (ImGui::DragFloat2(valueLabel.c_str(), target, step))
+            SetTargetComponents(control.v2Value, target, 2, locked);
     } else if (control.glslType == "vec3") {
+        float target[3] = {control.v3Value[0], control.v3Value[1], control.v3Value[2]};
         ImGui::SetNextItemWidth(width);
-        ImGui::DragFloat3(valueLabel.c_str(), control.v3Value, step);
+        if (ImGui::DragFloat3(valueLabel.c_str(), target, step))
+            SetTargetComponents(control.v3Value, target, 3, locked);
     } else if (control.glslType == "vec4") {
+        float target[4] = {control.v4Value[0], control.v4Value[1], control.v4Value[2], control.v4Value[3]};
         ImGui::SetNextItemWidth(width);
-        ImGui::DragFloat4(valueLabel.c_str(), control.v4Value, step);
+        if (ImGui::DragFloat4(valueLabel.c_str(), target, step))
+            SetTargetComponents(control.v4Value, target, 4, locked);
     }
 
     if (locked)
@@ -1878,6 +1990,8 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
     const nlohmann::json previousLegacy = m_deserialized_controls;
     const SliderKeybindTable previousKeybinds = m_keybinds;
     const nlohmann::json previousPendingKeybinds = m_pendingKeybinds;
+    const auto previousIntGlide = m_intGlide;
+    const auto previousVecGlide = m_vecGlide;
 
     m_shaderSourceCode = result.live.source;
     m_isShadertoyMode = result.live.shadertoyMode;
@@ -1920,6 +2034,8 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
         m_deserialized_controls = previousLegacy;
         m_keybinds = previousKeybinds;
         m_pendingKeybinds = previousPendingKeybinds;
+        m_intGlide = previousIntGlide;
+        m_vecGlide = previousVecGlide;
         if (newProgram != 0 && newProgram != previousProgram)
             glDeleteProgram(newProgram);
         m_compileErrorLog = "Shader apply failed while reading controls.";
@@ -1966,6 +2082,11 @@ void ShaderEffect::FetchUniformLocations() {
 
 void ShaderEffect::ParseShaderControls() {
     if (m_shaderSourceCode.empty()) return;
+
+    // A reparse replaces the controls with new targets. Drop in-flight glide so
+    // the next frame starts on those targets instead of the previous shader's values.
+    m_intGlide.clear();
+    m_vecGlide.clear();
 
     // Let the parser scan the source
     m_shaderParser.ScanAndPrepareDefineControls(m_shaderSourceCode);
