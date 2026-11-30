@@ -678,13 +678,16 @@ static GLuint CreateShaderProgram(GLuint vertexShaderID, GLuint fragmentShaderID
 }
 
 void ShaderEffect::RenderUI() {
-    if (!m_shaderLoaded && !m_compileErrorLog.empty()) {
-        ImGui::TextColored(ImVec4(1.f, 0.f, 0.f, 1.f), "Shader Error:");
-        ImGui::TextWrapped("%s", m_compileErrorLog.c_str());
+    // Path and compile text start closed so the Perform panel stays on the sliders.
+    if (ImGui::CollapsingHeader("Details##ShaderEffectDetails")) {
+        if (!m_shaderLoaded && !m_compileErrorLog.empty()) {
+            ImGui::TextColored(ImVec4(1.f, 0.f, 0.f, 1.f), "Shader Error:");
+            ImGui::TextWrapped("%s", m_compileErrorLog.c_str());
+        }
+        ImGui::Text("ID: %d", id);
+        ImGui::Text("Effect: %s", name.c_str());
+        ImGui::Text("Source: %s", m_shaderFilePath.c_str());
     }
-
-    ImGui::Text("Effect: %s", name.c_str());
-    ImGui::Text("Source: %s", m_shaderFilePath.c_str());
 
     bool currentShadertoyMode = m_isShadertoyMode;
     if (ImGui::Checkbox("Shadertoy Mode", &currentShadertoyMode)) {

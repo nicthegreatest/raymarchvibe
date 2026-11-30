@@ -18,6 +18,7 @@ void TestShaderClock();
 void TestShaderPreprocess();
 void TestTransitionCache();
 void TestFramebufferAlloc();
+void TestPerformLayout();
 
 int main() {
     TestGraph();
@@ -36,6 +37,7 @@ int main() {
     TestShaderPreprocess();
     TestTransitionCache();
     TestFramebufferAlloc();
+    TestPerformLayout();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

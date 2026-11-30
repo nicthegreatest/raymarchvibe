@@ -59,6 +59,7 @@
 #include "SceneDocument.h"
 #include "SceneMaterialize.h"
 #include "InputOwnership.h"
+#include "PerformLayout.h"
 #include "TimelineModel.h"
 #include "Utils.h"
 #define GLM_ENABLE_EXPERIMENTAL
@@ -90,10 +91,12 @@ void glfw_error_callback(int error, const char* description) {
 }
 
 void RenderMenuBar();
+void RenderPerformPanel();
 void RenderShaderEditorWindow();
 void RenderEffectPropertiesWindow();
 void RenderTimelineWindow();
-void RenderNodeEditorWindow();
+void RenderGraphWindow();
+void RenderHelpWindow();
 void RenderConsoleWindow();
 void RenderAudioReactivityWindow();
 void RenderShadertoyWindow();
@@ -224,13 +227,14 @@ static double g_recordingTimeOrigin = 0.0;
 static double g_recordingTimeAccum = 0.0;
 static int g_recordingTicks = -1;
 
-// Window visibility flags
-static bool g_showShaderEditorWindow = true;
-// static bool g_showEffectPropertiesWindow = true; // Removed, integrated into Node Editor
-static bool g_showConsoleWindow = true;
+// Window visibility flags. Perform is the right-hand panel. Graph and Help
+// live on PerformLayout (F2 and F6). Shader Editor and Console start closed
+// so the picture fills the window; both stay in the View menu.
+static PerformLayout g_performLayout;
+static bool g_showShaderEditorWindow = false;
+static bool g_showConsoleWindow = false;
 // static bool g_showRenderViewWindow = true; // Render View is not a typical window, handled by main loop's final render pass.
 static bool g_showTimelineWindow = false;
-static bool g_showNodeEditorWindow = false;
 static bool g_showAudioWindow = false;
 static bool g_showShadertoyWindow = false;
 static bool g_showFpsMeter = false;
@@ -955,6 +959,9 @@ void RenderMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("View")) {
+            bool performOpen = g_performLayout.PerformVisible();
+            if (ImGui::MenuItem("Perform", nullptr, &performOpen))
+                g_performLayout.SetPerformVisible(performOpen);
             ImGui::MenuItem("Shader Editor", nullptr, &g_showShaderEditorWindow);
             // ImGui::MenuItem("Effect Properties", nullptr, &g_showEffectPropertiesWindow); // Removed
             ImGui::MenuItem("Console", nullptr, &g_showConsoleWindow);
@@ -1069,9 +1076,14 @@ void RenderMenuBar() {
 
             ImGui::EndMenu();
         }
-        ImGui::MenuItem("Node Editor (F2)", "F2", &g_showNodeEditorWindow);
+        bool graphOpen = g_performLayout.GraphVisible();
+        if (ImGui::MenuItem("Graph (F2)", "F2", &graphOpen))
+            g_performLayout.SetGraphVisible(graphOpen);
         ImGui::MenuItem("Audio Reactivity (F3)", "F3", &g_showAudioWindow);
         ImGui::MenuItem("FPS Meter (F4)", "F4", &g_showFpsMeter);
+        bool helpOpen = g_performLayout.HelpVisible();
+        if (ImGui::MenuItem("Help (F6)", "F6", &helpOpen))
+            g_performLayout.SetHelpVisible(helpOpen);
 
         ImGui::EndMainMenuBar();
     }
@@ -1127,6 +1139,7 @@ void RenderMenuBar() {
                 const int addedId = newEffect->id;
                 g_scene.push_back(std::move(newEffect));
                 g_editorSession.NoteAddedNode(addedId);
+                g_performLayout.AddNodeWithoutSwitch(addedId);
                 g_consoleLog = "Loaded shader '" + justFileName + "' into a new effect.";
             }
         } else {
@@ -1277,7 +1290,7 @@ void RenderShaderEditorWindow() {
         g_editor.Render("TextEditor");
 
     } else {
-        ImGui::TextWrapped("No valid shader effect selected. Please select a shader node in the Node Editor to see its source code.");
+        ImGui::TextWrapped("No shader selected. The active shader's sliders are in the Perform panel. Open the Graph (F2) and click a node to switch.");
     }
 
     if (ImGuiFileDialog::Instance()->Display("SaveShaderAsDlgKey_Editor")) {
@@ -1421,6 +1434,7 @@ void RenderTimelineWindow() {
     if (timeline_event) {
         if (Effect* selected = FindEffectById(g_selectedTimelineKey)) {
             g_selectedEffect = selected;
+            g_performLayout.AssignActiveNode(selected->id);
             if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
                 g_editor.SetText(EditorTextForShader(*se));
                 const std::string& compileLog = se->GetCompileErrorLog();
@@ -1435,23 +1449,24 @@ void RenderTimelineWindow() {
     ImGui::End();
 }
 
-void RenderNodeEditorWindow() {
+void RenderGraphWindow() {
     ImGui::SetNextWindowSize(ImVec2(800, 600), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Node Editor");
+    bool open = true;
+    if (!ImGui::Begin("Graph", &open)) {
+        ImGui::End();
+        if (!open)
+            g_performLayout.CloseGraph();
+        return;
+    }
 
-    // Node Properties width. Drag the divider between the canvas and this pane to change it.
-    static float sidebar_width = 350.0f;
-    const float sidebar_default_width = 350.0f;
-    const float sidebar_min_width = 180.0f;
-    const float canvas_min_width = 160.0f;
-    const float splitter_thickness = 6.0f;
-    const ImVec2 content_avail = ImGui::GetContentRegionAvail();
-    const float sidebar_max_width = ImMax(sidebar_min_width, content_avail.x - splitter_thickness - canvas_min_width);
-    sidebar_width = ImClamp(sidebar_width, ImMin(sidebar_min_width, sidebar_max_width), sidebar_max_width);
-    const float canvas_width = ImMax(1.0f, content_avail.x - splitter_thickness - sidebar_width);
+    // The Transition section sits under the canvas. Its height is measured after
+    // it draws, so the first frame reserves a single header row.
+    static float transitionBlockHeight = 0.0f;
+    if (transitionBlockHeight < 1.0f)
+        transitionBlockHeight = ImGui::GetFrameHeightWithSpacing();
+    const float canvasHeight = ImMax(80.0f, ImGui::GetContentRegionAvail().y - transitionBlockHeight);
 
-    // Node Editor Canvas (Left Side)
-    ImGui::BeginChild("NodeEditorCanvas", ImVec2(canvas_width, 0), false, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BeginChild("NodeEditorCanvas", ImVec2(0.0f, canvasHeight), false, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImNodes::BeginNodeEditor();
     DeferredClone pendingDuplicate;
     ImVec2 pendingDuplicatePos(0.0f, 0.0f);
@@ -1684,36 +1699,6 @@ void RenderNodeEditorWindow() {
 
     ImGui::EndChild(); // End NodeEditorCanvas
 
-    ImGui::SameLine(0.0f, 0.0f);
-    ImGui::PushID("NodePropertiesSplitter");
-    ImGui::InvisibleButton("##splitter", ImVec2(splitter_thickness, content_avail.y));
-    if (ImGui::IsItemActive()) {
-        sidebar_width = ImClamp(sidebar_width - ImGui::GetIO().MouseDelta.x, ImMin(sidebar_min_width, sidebar_max_width), sidebar_max_width);
-    }
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        sidebar_width = sidebar_default_width;
-    }
-    const bool splitter_hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
-    if (splitter_hot) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    }
-    const ImGuiCol splitter_color_id = ImGui::IsItemActive() ? ImGuiCol_SeparatorActive : (splitter_hot ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator);
-    const ImU32 splitter_col = ImGui::GetColorU32(splitter_color_id);
-    const ImVec2 splitter_min = ImGui::GetItemRectMin();
-    const ImVec2 splitter_max = ImGui::GetItemRectMax();
-    const float splitter_mid_x = (splitter_min.x + splitter_max.x) * 0.5f;
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(splitter_mid_x, splitter_min.y), ImVec2(splitter_mid_x, splitter_max.y), splitter_col, splitter_hot ? 2.0f : 1.0f);
-    ImGui::PopID();
-
-    ImGui::SameLine(0.0f, 0.0f);
-
-    // Sidebar (Right Side) - will contain Properties and Instructions. Width 0 fills the space left of the divider.
-    ImGui::BeginChild("SidebarChild", ImVec2(0.0f, 0.0f), true); // true for border
-
-    // --- Node Properties Panel ---
-    ImGui::Text("Node Properties");
-    ImGui::Separator();
-
     const int num_selected_nodes = ImNodes::NumSelectedNodes();
     std::vector<int> selected_node_ids;
     if (num_selected_nodes > 0) {
@@ -1721,21 +1706,18 @@ void RenderNodeEditorWindow() {
         ImNodes::GetSelectedNodes(selected_node_ids.data());
     }
 
-    Effect* transitionNode = nullptr;
-    if (selected_node_ids.size() == 1)
-        transitionNode = FindEffectById(selected_node_ids[0]);
-    g_transitions.RenderSettingsUI(transitionNode);
-
-    // ImNodes selection, not g_selectedEffect. File load writes g_selectedEffect without
-    // changing this, so it still only adds a node and does not start a blend.
+    // A new single selection switches, and Shift still forces a cut.
+    // No selection, or more than one, keeps the Perform panel's shader and does not cancel a blend.
+    // Choose Shader File does not change this selection, so it does not start a blend.
     static int lastNodeEditorSelection = -1;
+    Effect* transitionNode = nullptr;
     if (selected_node_ids.size() == 1) {
-        int node_id = selected_node_ids[0];
+        const int node_id = selected_node_ids[0];
         Effect* current_effect = FindEffectById(node_id);
         if (current_effect) {
+            transitionNode = current_effect;
             const bool nodePickChanged = node_id != lastNodeEditorSelection;
             lastNodeEditorSelection = node_id;
-            // Update global selected effect if it's different
             if (g_selectedEffect != current_effect) {
                 if (nodePickChanged) {
                     bool outputBefore = false;
@@ -1750,85 +1732,124 @@ void RenderNodeEditorWindow() {
                 } else {
                     g_selectedEffect = current_effect;
                 }
-                // If it's a ShaderEffect, update the editor text
                 if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
                     const std::string shown = EditorTextForShader(*se);
                     g_editor.SetText(shown);
                     g_editorSession.BindShader(se->id, se->GetSourceFilePath(), shown);
-                    ClearErrorMarkers(); // Clear previous errors
-                    // Optionally, display compile errors if any for this shader
+                    ClearErrorMarkers();
                     const std::string& compileLog = se->GetCompileErrorLog();
                     if (!compileLog.empty() && compileLog.find("Successfully") == std::string::npos && compileLog.find("applied successfully") == std::string::npos) {
                         g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
                     }
                 }
             }
-
-            // Node id, then each parameter, then the widget role. Another node with the same uniforms stays separate.
-            ImGui::PushID(current_effect->id);
-            if (auto* shaderNode = dynamic_cast<ShaderEffect*>(current_effect))
-                shaderNode->SetInterfaceEpoch(g_sceneEpoch.current);
-
-            // Display editable name
-            char name_buffer[128];
-            strncpy(name_buffer, current_effect->GetEffectName().c_str(), sizeof(name_buffer) - 1);
-            name_buffer[sizeof(name_buffer) - 1] = '\0'; // Ensure null termination
-            if (ImGui::InputText("Name", name_buffer, sizeof(name_buffer))) {
-                current_effect->SetEffectName(name_buffer);
-            }
-
-            // Display ID (read-only)
-            ImGui::Text("ID: %d", current_effect->id);
-            ImGui::Separator();
-
-            // Render specific UI for the effect
-            current_effect->RenderUI();
-            ImGui::PopID();
-
+            g_performLayout.ClickNode(current_effect->id);
         } else {
-            ImGui::Text("Error: Selected node ID %d not found.", node_id);
-            g_selectedEffect = nullptr; // Clear global selection if node not found
+            // The graph still names a node the scene no longer has. That is a removal, not an empty canvas.
+            g_selectedEffect = nullptr;
             g_transitions.Cancel();
             lastNodeEditorSelection = -1;
-        }
-    } else if (selected_node_ids.size() > 1) {
-        ImGui::Text("%zu nodes selected.", selected_node_ids.size()); // Use %zu for size_t
-        ImGui::TextWrapped("Multi-selection actions not yet implemented. Please select a single node to view/edit properties.");
-        // Consider clearing g_selectedEffect or setting it to a primary if ImNodes supports that
-        // For now, let's clear it to avoid confusion with shader editor
-        lastNodeEditorSelection = -1;
-        if (g_selectedEffect != nullptr && std::find(selected_node_ids.begin(), selected_node_ids.end(), g_selectedEffect->id) == selected_node_ids.end()){
-             g_selectedEffect = nullptr; // Clear if current g_selectedEffect is not in multi-selection
-             g_transitions.Cancel();
+            g_performLayout.AssignActiveNode(kNoPerformNode);
         }
     } else {
-        ImGui::Text("No node selected.");
         lastNodeEditorSelection = -1;
-        if (g_selectedEffect != nullptr) { // If a node was previously selected
-             g_selectedEffect = nullptr;
-             g_transitions.Cancel();
-        }
+        GraphSelection selection;
+        selection.kind = selected_node_ids.size() > 1 ? GraphSelectionKind::Multiple : GraphSelectionKind::None;
+        g_performLayout.NoteGraphSelection(selection);
     }
 
-    ImGui::Separator(); // Separator after Node Properties section
+    const float transitionTop = ImGui::GetCursorPosY();
+    g_transitions.RenderSettingsUI(transitionNode);
+    const float transitionUsed = ImGui::GetCursorPosY() - transitionTop;
+    if (transitionUsed > 1.0f)
+        transitionBlockHeight = transitionUsed;
 
-    // --- Instructions Panel ---
-    ImGui::Text("Instructions");
+    ImGui::End();
+    if (!open)
+        g_performLayout.CloseGraph();
+}
+
+void RenderPerformPanel() {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float width = ImMin(320.0f, ImMax(1.0f, viewport->WorkSize.x));
+    const float height = ImMax(1.0f, viewport->WorkSize.y);
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - width, viewport->WorkPos.y), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
+
+    bool open = true;
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
+    if (!ImGui::Begin("Perform", &open, flags)) {
+        ImGui::End();
+        if (!open)
+            g_performLayout.SetPerformVisible(false);
+        return;
+    }
+
+    if (ImGui::Button("?"))
+        g_performLayout.ToggleHelp();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Help (F6)");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Help");
+
+    Effect* effect = FindEffectById(g_performLayout.ActiveNodeId());
+    if (!effect) {
+        ImGui::TextWrapped("No shader selected.");
+    } else {
+        // Node id, then each parameter, then the widget role. Another node with the same uniforms stays separate.
+        ImGui::PushID(effect->id);
+        if (auto* shaderNode = dynamic_cast<ShaderEffect*>(effect))
+            shaderNode->SetInterfaceEpoch(g_sceneEpoch.current);
+
+        char name_buffer[128];
+        strncpy(name_buffer, effect->GetEffectName().c_str(), sizeof(name_buffer) - 1);
+        name_buffer[sizeof(name_buffer) - 1] = '\0';
+        if (ImGui::InputText("Name", name_buffer, sizeof(name_buffer)))
+            effect->SetEffectName(name_buffer);
+
+        effect->RenderUI();
+        ImGui::PopID();
+    }
+
+    ImGui::End();
+    if (!open)
+        g_performLayout.SetPerformVisible(false);
+}
+
+void RenderHelpWindow() {
+    ImGui::SetNextWindowSize(ImVec2(440, 420), ImGuiCond_FirstUseEver);
+    bool open = true;
+    if (!ImGui::Begin("Help", &open)) {
+        ImGui::End();
+        if (!open)
+            g_performLayout.SetHelpVisible(false);
+        return;
+    }
+
+    ImGui::TextWrapped("The picture fills the window. Sliders for the active shader are in the Perform panel. Source path and compile info are under Details, closed until you open them.");
     ImGui::Separator();
-    ImGui::TextWrapped("Drag the divider: Resize Node Properties");
-    ImGui::TextWrapped("Double-click the divider: Reset properties width");
-    ImGui::TextWrapped("Right-click canvas: Add Node");
-    ImGui::TextWrapped("Drag pin to pin: Create Link");
-    ImGui::TextWrapped("Select Node: Edit Properties (above)");
-    ImGui::TextWrapped("Shift+click node: Instant cut");
-    ImGui::TextWrapped("Ctrl+Click Node: Break all links to/from node");
+    ImGui::TextUnformatted("Shortcuts");
+    ImGui::BulletText("F1: Start or stop recording");
+    ImGui::BulletText("F2: Show or hide the Graph");
+    ImGui::BulletText("F3: Audio Reactivity");
+    ImGui::BulletText("F4: FPS meter");
+    ImGui::BulletText("F5: Refresh the shader, when the Shader Editor is focused");
+    ImGui::BulletText("F6: Show or hide this Help");
+    ImGui::BulletText("Space: Show or hide the interface");
+    ImGui::BulletText("Shift+click a node: Cut (instant switch)");
     ImGui::Separator();
-    ImGui::TextWrapped("Middle-mouse drag: Pan canvas");
-    ImGui::TextWrapped("Mouse wheel: Zoom canvas");
+    ImGui::TextUnformatted("Graph");
+    ImGui::TextWrapped("Right-click the canvas to add a node.");
+    ImGui::TextWrapped("Drag a pin to another pin to link them.");
+    ImGui::TextWrapped("Click a node to switch to it. Cut is the default transition. Shift+click cuts.");
+    ImGui::TextWrapped("Ctrl+click a node to break its links.");
+    ImGui::TextWrapped("Middle-mouse drag pans the canvas. The mouse wheel zooms.");
+    ImGui::TextWrapped("Transition settings, including Reload, are at the bottom of the Graph window.");
 
-    ImGui::EndChild(); // End SidebarChild
-
-    ImGui::End(); // End Node Editor window
+    ImGui::End();
+    if (!open)
+        g_performLayout.SetHelpVisible(false);
 }
 
 void RenderConsoleWindow() {
@@ -1913,7 +1934,9 @@ void RenderFpsMeter() {
     ImVec2 work_pos = viewport->WorkPos; // Use work area to avoid menu-bar/task-bar, if any!
     ImVec2 work_size = viewport->WorkSize;
     ImVec2 window_pos, window_pos_pivot;
-    window_pos.x = work_pos.x + work_size.x - PAD;
+    // Sit left of the Perform panel (same width rule as RenderPerformPanel) so they never overlap.
+    const float performWidth = g_performLayout.PerformVisible() ? ImMin(320.0f, ImMax(1.0f, work_size.x)) : 0.0f;
+    window_pos.x = work_pos.x + work_size.x - performWidth - PAD;
     window_pos.y = work_pos.y + PAD;
     window_pos_pivot.x = 1.0f;
     window_pos_pivot.y = 0.0f;
@@ -3396,6 +3419,8 @@ int main(int argc, char** argv) {
     // Select the default effect and load its code into the editor
     if (!g_scene.empty()) {
         g_selectedEffect = g_scene[0].get();
+        if (g_selectedEffect)
+            g_performLayout.AssignActiveNode(g_selectedEffect->id);
         if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
             const std::string shown = (!se->LastApplyCommitted() && !se->UnappliedDraft().empty())
                 ? se->UnappliedDraft() : se->GetShaderSource();
@@ -3470,6 +3495,7 @@ int main(int argc, char** argv) {
                     g_transitions.NotifyRemoved(dying);
                     if (g_lastShownEffect == dying)
                         g_lastShownEffect = nullptr;
+                    g_performLayout.RemoveNode(node_id);
                     if (g_selectedEffect && g_selectedEffect->id == node_id)
                         g_selectedEffect = nullptr;
                     g_editorSession.NoteNodeRemoved(node_id);
@@ -3763,13 +3789,15 @@ int main(int argc, char** argv) {
         RenderMenuBar();
         if (g_showGui) {
             if (g_showShaderEditorWindow) RenderShaderEditorWindow();
-            // if (g_showEffectPropertiesWindow) RenderEffectPropertiesWindow(); // Call removed
             if (g_showConsoleWindow) RenderConsoleWindow();
             if (g_showTimelineWindow) RenderTimelineWindow();
-            if (g_showNodeEditorWindow) RenderNodeEditorWindow();
+            if (g_performLayout.GraphVisible()) RenderGraphWindow();
+            // After the graph and the timeline, so a click updates these sliders on the same frame.
+            if (g_performLayout.PerformVisible()) RenderPerformPanel();
             if (g_showAudioWindow) RenderAudioReactivityWindow();
             if (g_showShadertoyWindow) RenderShadertoyWindow();
             if (g_showFpsMeter) RenderFpsMeter();
+            if (g_performLayout.HelpVisible()) RenderHelpWindow();
             RenderCameraHelpText();
         }
         RenderHotReloadPrompt();
@@ -3884,7 +3912,7 @@ void processInput(GLFWwindow *window) {
     static KeyLatch f2Latch;
     if (f2Latch.Poll(glfwGetKey(window, GLFW_KEY_F2) == GLFW_PRESS,
                      ShortcutAllowed(ShortcutKey::F2, textInput, false)))
-        g_showNodeEditorWindow = !g_showNodeEditorWindow;
+        g_performLayout.ToggleGraph();
 
     static KeyLatch f3Latch;
     if (f3Latch.Poll(glfwGetKey(window, GLFW_KEY_F3) == GLFW_PRESS,
@@ -3895,6 +3923,11 @@ void processInput(GLFWwindow *window) {
     if (f4Latch.Poll(glfwGetKey(window, GLFW_KEY_F4) == GLFW_PRESS,
                      ShortcutAllowed(ShortcutKey::F4, textInput, false)))
         g_showFpsMeter = !g_showFpsMeter;
+
+    static KeyLatch f6Latch;
+    if (f6Latch.Poll(glfwGetKey(window, GLFW_KEY_F6) == GLFW_PRESS,
+                     ShortcutAllowed(ShortcutKey::F6, textInput, false)))
+        g_performLayout.ToggleHelp();
 }
 void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
     (void)window;
@@ -4228,6 +4261,7 @@ void LoadScene(const std::string& filePath) {
     g_nodes_to_delete.clear();
     g_sceneEpoch.NoteCommitted();
     g_selectedEffect = nullptr;
+    g_performLayout.AssignActiveNode(kNoPerformNode);
     g_selectedTimelineKey = -1;
     g_timelineDrag.Cancel();
     g_scene.swap(candidate);
@@ -4245,6 +4279,7 @@ void LoadScene(const std::string& filePath) {
         for (const auto& effect : g_scene) {
             if (auto* se = dynamic_cast<ShaderEffect*>(effect.get())) {
                 g_selectedEffect = se;
+                g_performLayout.AssignActiveNode(se->id);
                 const std::string shown = EditorTextForShader(*se);
                 g_editor.SetText(shown);
                 g_editorSession.BindShader(se->id, se->GetSourceFilePath(), shown);

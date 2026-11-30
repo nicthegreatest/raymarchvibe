@@ -31,12 +31,14 @@ void ShortcutsRespectTextAndCanvas() {
     CHECK(!ShortcutAllowed(ShortcutKey::F2, true, false));
     CHECK(!ShortcutAllowed(ShortcutKey::F3, true, false));
     CHECK(!ShortcutAllowed(ShortcutKey::F4, true, false));
+    CHECK(!ShortcutAllowed(ShortcutKey::F6, true, false));
 
     CHECK(ShortcutAllowed(ShortcutKey::Space, false, false));
     CHECK(ShortcutAllowed(ShortcutKey::F1, false, false));
     CHECK(ShortcutAllowed(ShortcutKey::F2, false, false));
     CHECK(ShortcutAllowed(ShortcutKey::F3, false, false));
     CHECK(ShortcutAllowed(ShortcutKey::F4, false, false));
+    CHECK(ShortcutAllowed(ShortcutKey::F6, false, false));
 
     CHECK(!ShortcutAllowed(ShortcutKey::Delete, false, false));
     CHECK(ShortcutAllowed(ShortcutKey::Delete, false, true));
