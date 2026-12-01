@@ -239,6 +239,15 @@ static int g_recordingTicks = -1;
 // keyboard map live on PerformLayout (F2, F6, and F7). Shader Editor and Console
 // start closed so the picture fills the window; both stay in the View menu.
 static PerformLayout g_performLayout;
+
+// On-screen picture after aspect-fitting, used to letterbox beside Perform and to map iMouse.
+// framebuffer is OpenGL bottom-left, in framebuffer pixels. window* is the same rect in GLFW
+// window coordinates, also OpenGL bottom-left, for the cursor callback.
+static ViewportFit g_displayFitFb;
+static float g_displayFitWinX = 0.0f;
+static float g_displayFitWinY = 0.0f;
+static float g_displayFitWinW = 0.0f;
+static float g_displayFitWinH = 0.0f;
 static BindSession g_bindSession;
 static MidiLearnSession g_midiLearn;
 static std::string g_performKeyStatus;
@@ -1920,19 +1929,68 @@ void DrainMidiInput() {
 
 } // namespace
 
+static void UpdateDisplayFit(int display_w, int display_h) {
+    const ImGuiIO& io = ImGui::GetIO();
+    float scaleX = io.DisplayFramebufferScale.x;
+    float scaleY = io.DisplayFramebufferScale.y;
+    if (!(scaleX > 0.0f))
+        scaleX = 1.0f;
+    if (!(scaleY > 0.0f))
+        scaleY = 1.0f;
+
+    if (!(g_showGui && g_performLayout.PerformVisible()) || display_w <= 0 || display_h <= 0) {
+        g_displayFitFb = ViewportFit{0, 0, display_w, display_h};
+        g_displayFitWinX = 0.0f;
+        g_displayFitWinY = 0.0f;
+        g_displayFitWinW = static_cast<float>(display_w) / scaleX;
+        g_displayFitWinH = static_cast<float>(display_h) / scaleY;
+        return;
+    }
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float performW = PerformPanelWidth(vp->WorkSize.x);
+    float destW = vp->WorkSize.x - performW;
+    float destH = vp->WorkSize.y;
+    if (destW < 0.0f)
+        destW = 0.0f;
+    if (destH < 0.0f)
+        destH = 0.0f;
+
+    const ViewportFit destFb = ImGuiRectToFramebufferViewport(
+        vp->WorkPos.x, vp->WorkPos.y, destW, destH, scaleX, scaleY, display_h);
+    g_displayFitFb = FitViewportPreserveAspect(
+        destFb.x, destFb.y, destFb.width, destFb.height, display_w, display_h);
+    g_displayFitWinX = static_cast<float>(g_displayFitFb.x) / scaleX;
+    g_displayFitWinY = static_cast<float>(g_displayFitFb.y) / scaleY;
+    g_displayFitWinW = static_cast<float>(g_displayFitFb.width) / scaleX;
+    g_displayFitWinH = static_cast<float>(g_displayFitFb.height) / scaleY;
+}
+
+static bool DisplayFitIsLetterboxed(int display_w, int display_h) {
+    return g_displayFitFb.x != 0 || g_displayFitFb.y != 0
+        || g_displayFitFb.width != display_w || g_displayFitFb.height != display_h;
+}
+
+static void ApplyDisplayViewport(int display_w, int display_h) {
+    if (g_displayFitFb.width > 0 && g_displayFitFb.height > 0)
+        glViewport(g_displayFitFb.x, g_displayFitFb.y, g_displayFitFb.width, g_displayFitFb.height);
+    else
+        glViewport(0, 0, display_w, display_h);
+}
+
 void RenderPerformPanel() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float width = ImMin(320.0f, ImMax(1.0f, viewport->WorkSize.x));
+    const float width = PerformPanelWidth(viewport->WorkSize.x);
     const float height = ImMax(1.0f, viewport->WorkSize.y);
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - width, viewport->WorkPos.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
 
-    bool open = true;
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
-    if (!ImGui::Begin("Perform", &open, flags)) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize
+        | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoBringToFrontOnFocus;
+    if (!ImGui::Begin("Perform", nullptr, flags)) {
         ImGui::End();
-        if (!open)
-            g_performLayout.SetPerformVisible(false);
+        ImGui::PopStyleVar();
         return;
     }
 
@@ -2001,8 +2059,7 @@ void RenderPerformPanel() {
     ImGui::TextUnformatted(statusLine);
 
     ImGui::End();
-    if (!open)
-        g_performLayout.SetPerformVisible(false);
+    ImGui::PopStyleVar();
 }
 
 void RenderHelpWindow() {
@@ -2015,7 +2072,7 @@ void RenderHelpWindow() {
         return;
     }
 
-    ImGui::TextWrapped("The picture fills the window. Sliders for the active shader are in the Perform panel. Shadertoy Mode is in the File menu and the Shader Editor; source path and compile output are in the Shader Editor and Console.");
+    ImGui::TextWrapped("When the Perform panel is open, the picture sits beside it and keeps its aspect ratio. Hide the panel from the View menu, or hide the whole interface with Space, and the picture fills the window. Sliders for the active shader are in the Perform panel. Shadertoy Mode is in the File menu and the Shader Editor; source path and compile output are in the Shader Editor and Console.");
     ImGui::Separator();
     ImGui::TextUnformatted("Shortcuts");
     ImGui::BulletText("F1: Start or stop recording");
@@ -2184,7 +2241,7 @@ void RenderFpsMeter() {
     ImVec2 work_size = viewport->WorkSize;
     ImVec2 window_pos, window_pos_pivot;
     // Sit left of the Perform panel (same width rule as RenderPerformPanel) so they never overlap.
-    const float performWidth = g_performLayout.PerformVisible() ? ImMin(320.0f, ImMax(1.0f, work_size.x)) : 0.0f;
+    const float performWidth = g_performLayout.PerformVisible() ? PerformPanelWidth(work_size.x) : 0.0f;
     window_pos.x = work_pos.x + work_size.x - performWidth - PAD;
     window_pos.y = work_pos.y + PAD;
     window_pos_pivot.x = 1.0f;
@@ -4079,7 +4136,6 @@ int main(int argc, char** argv) {
 
         int display_w, display_h;
         glfwGetFramebufferSize(window, &display_w, &display_h);
-        glViewport(0, 0, display_w, display_h);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         checkGLError("Before Main Screen Clear");
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -4097,6 +4153,14 @@ int main(int argc, char** argv) {
                 finalOutputEffect = renderQueue.back();
         }
 
+        UpdateDisplayFit(display_w, display_h);
+
+        const bool offlineCapture = g_videoRecorder.is_recording() && g_recordingSession.active()
+            && g_recordingSession.frozen().offline && g_offlineCapturePending;
+        const bool captureThisFrame = g_videoRecorder.is_recording() && g_recordingSession.active()
+            && (offlineCapture || (!g_recordingSession.frozen().offline && recordTick));
+
+        GLuint displayTextureID = 0;
         if (finalOutputEffect) {
             checkGLError("Before Final RenderFullscreenTexture");
             GLuint finalTextureID = finalOutputEffect->GetOutputTexture();
@@ -4118,6 +4182,14 @@ int main(int argc, char** argv) {
                 ? g_transitions.Target()
                 : finalOutputEffect;
 
+            displayTextureID = finalTextureID;
+            // add_video_frame_from_pbo reads the default framebuffer at the take's full
+            // frame size. A letterboxed blit would crop or pad the file, so a capture
+            // tick is always drawn into the whole window first, then fitted for display.
+            if (captureThisFrame)
+                glViewport(0, 0, display_w, display_h);
+            else
+                ApplyDisplayViewport(display_w, display_h);
             g_renderer.RenderFullscreenTexture(finalTextureID);
             checkGLError("After Final RenderFullscreenTexture");
         } else {
@@ -4127,16 +4199,19 @@ int main(int argc, char** argv) {
             }
         }
 
-        const bool offlineCapture = g_videoRecorder.is_recording() && g_recordingSession.active()
-            && g_recordingSession.frozen().offline && g_offlineCapturePending;
-        if (g_videoRecorder.is_recording() && g_recordingSession.active()
-            && (offlineCapture || (!g_recordingSession.frozen().offline && recordTick))) {
+        if (captureThisFrame) {
             if (offlineCapture)
                 g_videoRecorder.set_capture_tick(g_offlineClock.current().tick);
             g_videoRecorder.add_video_frame_from_pbo(1.0f / 60.0f);
             if (offlineCapture && g_videoRecorder.is_recording()) {
                 g_offlineClock.advance();
                 g_offlineCapturePending = false;
+            }
+            if (displayTextureID != 0 && DisplayFitIsLetterboxed(display_w, display_h)) {
+                glViewport(0, 0, display_w, display_h);
+                glClear(GL_COLOR_BUFFER_BIT);
+                ApplyDisplayViewport(display_w, display_h);
+                g_renderer.RenderFullscreenTexture(displayTextureID);
             }
         }
         if (g_recordingStopRequested || g_videoRecorder.has_terminal_error())
@@ -4341,10 +4416,13 @@ void mouse_cursor_position_callback(GLFWwindow* window, double xpos, double ypos
                 g_lightPolar = glm::clamp(g_lightPolar, 0.1f, glm::pi<float>() - 0.1f);
             }
         } else {
-            int height;
-            glfwGetWindowSize(window, NULL, &height);
-            g_mouseState[0] = (float)xpos;
-            g_mouseState[1] = (float)height - (float)ypos;
+            int width = 0;
+            int height = 0;
+            glfwGetWindowSize(window, &width, &height);
+            MapCursorToIMouse(static_cast<float>(xpos), static_cast<float>(ypos),
+                              static_cast<float>(width), static_cast<float>(height),
+                              g_displayFitWinX, g_displayFitWinY, g_displayFitWinW, g_displayFitWinH,
+                              g_mouseState[0], g_mouseState[1]);
         }
     }
 }
