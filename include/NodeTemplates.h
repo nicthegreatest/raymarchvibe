@@ -18,20 +18,6 @@ namespace NodeTemplates {
 const int DEFAULT_TEMPLATE_EFFECT_WIDTH = 800;
 const int DEFAULT_TEMPLATE_EFFECT_HEIGHT = 600;
 
-std::unique_ptr<Effect> CreateSimpleColorEffect(
-    int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,
-    int initial_height = DEFAULT_TEMPLATE_EFFECT_HEIGHT);
-
-std::unique_ptr<Effect> CreatePlasmaBasicEffect(
-    int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,
-    int initial_height = DEFAULT_TEMPLATE_EFFECT_HEIGHT);
-
-std::unique_ptr<Effect> CreateValueNoiseEffect(
-    int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,
-    int initial_height = DEFAULT_TEMPLATE_EFFECT_HEIGHT);
-
-
-
 std::unique_ptr<Effect> CreateVignetteEffect(
     int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,
     int initial_height = DEFAULT_TEMPLATE_EFFECT_HEIGHT);
@@ -84,20 +70,8 @@ std::unique_ptr<Effect> CreateNoiseEffect(
     int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,
     int initial_height = DEFAULT_TEMPLATE_EFFECT_HEIGHT);
 
-std::unique_ptr<Effect> CreateRaymarchSphereEffect(
-    int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,
-    int initial_height = DEFAULT_TEMPLATE_EFFECT_HEIGHT);
-
-std::unique_ptr<Effect> CreateDebugColorEffect(
-    int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,
-    int initial_height = DEFAULT_TEMPLATE_EFFECT_HEIGHT);
-
 std::unique_ptr<Effect> CreateImageLoaderEffect(int initial_width = 256, int initial_height = 256);
 std::unique_ptr<Effect> CreateImageLoaderEffect(const std::string& imagePath, int initial_width = 256, int initial_height = 256);
-
-std::unique_ptr<Effect> CreateCircularAudioVizEffect(
-    int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,
-    int initial_height = DEFAULT_TEMPLATE_EFFECT_HEIGHT);
 
 std::unique_ptr<Effect> CreateOrganicAudioVizEffect(
     int initial_width = DEFAULT_TEMPLATE_EFFECT_WIDTH,

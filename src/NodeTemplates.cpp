@@ -10,16 +10,6 @@
 namespace RaymarchVibe {
 namespace NodeTemplates {
 
-std::unique_ptr<Effect> CreateCircularAudioVizEffect(int initial_width, int initial_height) {
-    auto effect = std::make_unique<ShaderEffect>(
-        "shaders/templates/viz_circular_audio.frag",
-        initial_width,
-        initial_height
-    );
-    effect->name = "Circular Audio Viz";
-    return effect;
-}
-
 std::unique_ptr<Effect> CreateOrganicAudioVizEffect(int initial_width, int initial_height) {
     auto effect = std::make_unique<ShaderEffect>(
         "shaders/templates/organic_audio_viz.frag",
@@ -68,42 +58,6 @@ std::unique_ptr<Effect> CreateImageLoaderEffect(const std::string& imagePath, in
     effect->LoadImage(imagePath);
     return effect;
 }
-
-std::unique_ptr<Effect> CreateSimpleColorEffect(int initial_width, int initial_height) {
-    auto effect = std::make_unique<ShaderEffect>(
-        "shaders/templates/simple_color.frag",
-        initial_width,
-        initial_height
-    );
-    effect->name = "Simple Color";
-    // effect->Load(); // Important: Call Load() after creation to compile shader, etc.
-                     // This should ideally be done after adding to scene and before first render of it.
-                     // For now, let's assume the caller (e.g. main.cpp) will call Load().
-    return effect;
-}
-
-std::unique_ptr<Effect> CreatePlasmaBasicEffect(int initial_width, int initial_height) {
-    auto effect = std::make_unique<ShaderEffect>(
-        "shaders/templates/plasma_basic.frag",
-        initial_width,
-        initial_height
-    );
-    effect->name = "Basic Plasma";
-    // effect->Load();
-    return effect;
-}
-
-std::unique_ptr<Effect> CreateValueNoiseEffect(int initial_width, int initial_height) {
-    auto effect = std::make_unique<ShaderEffect>(
-        "shaders/templates/noise_value.frag",
-        initial_width,
-        initial_height
-    );
-    effect->name = "Value Noise";
-    return effect;
-}
-
-
 
 std::unique_ptr<Effect> CreateVignetteEffect(int initial_width, int initial_height) {
     auto effect = std::make_unique<ShaderEffect>(
@@ -232,26 +186,6 @@ std::unique_ptr<Effect> CreateNoiseEffect(int initial_width, int initial_height)
         initial_height
     );
     effect->name = "Noise Generator";
-    return effect;
-}
-
-std::unique_ptr<Effect> CreateRaymarchSphereEffect(int initial_width, int initial_height) {
-    auto effect = std::make_unique<ShaderEffect>(
-        "shaders/templates/raymarch_sphere.frag",
-        initial_width,
-        initial_height
-    );
-    effect->name = "Raymarch Sphere";
-    return effect;
-}
-
-std::unique_ptr<Effect> CreateDebugColorEffect(int initial_width, int initial_height) {
-    auto effect = std::make_unique<ShaderEffect>(
-        "shaders/templates/debug_color.frag",
-        initial_width,
-        initial_height
-    );
-    effect->name = "Debug Color";
     return effect;
 }
 

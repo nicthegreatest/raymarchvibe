@@ -1671,16 +1671,10 @@ void RenderGraphWindow() {
     if (ImGui::BeginPopup("AddNodeContextMenu")) {
         if (ImGui::BeginMenu("Add Effect")) {
             if (ImGui::BeginMenu("Generators")) {
-                if (ImGui::MenuItem("Basic Plasma")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreatePlasmaBasicEffect(), popup_pos);
-                if (ImGui::MenuItem("Simple Color")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateSimpleColorEffect(), popup_pos);
-                if (ImGui::MenuItem("Value Noise")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateValueNoiseEffect(), popup_pos);
                 if (ImGui::MenuItem("Noise Generator")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateNoiseEffect(), popup_pos);
-                if (ImGui::MenuItem("Raymarch Sphere")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateRaymarchSphereEffect(), popup_pos);
-                if (ImGui::MenuItem("Circular Audio Viz")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateCircularAudioVizEffect(), popup_pos);
                 if (ImGui::MenuItem("Organic Audio Viz")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateOrganicAudioVizEffect(), popup_pos);
                 if (ImGui::MenuItem("Organic Fractal Tree")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateOrganicFractalTreeEffect(), popup_pos);
                 if (ImGui::MenuItem("Bezier Fractal Visualizer")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateBezierFractalVisualizerEffect(), popup_pos);
-                if (ImGui::MenuItem("Debug Color")) CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateDebugColorEffect(), popup_pos);
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Filters")) {

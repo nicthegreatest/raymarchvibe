@@ -16,6 +16,7 @@
 - **Shader templates:** `visual_starter.frag` (stage 1, no audio, marked `AUDIO_HOOK`s) and `audio_reactive_starter.frag` (stage 3 reference).
 
 ### Removed
+- **Missing node templates:** Removed Graph menu entries whose shader files are gone: Circular Audio Viz (`viz_circular_audio.frag`), Basic Plasma (`plasma_basic.frag`), Value Noise (`noise_value.frag`), Raymarch Sphere (`raymarch_sphere.frag`), Debug Color (`debug_color.frag`), and Simple Color (`simple_color.frag`, already deleted earlier).
 - **Load Demo Shader:** File > Load Demo Shader is gone, and `shaders/samples/` is deleted with it (the nine example shaders that menu loaded).
 - **MilkDrop support:** removed the unfinished MilkDrop preset work, none of which was built into the app: the empty `Milk-Converter/` submodule link, 416 `.milk` presets in `shaders/presets/`, the unused preset loader (`src/MilkdropPresetEffect.h`, `src/PresetFileParser.*`), the vendored `projectm-eval` library, a MilkDrop debug log line in `ShaderManager.cpp`, and `documentation/MILK_CONVERTER.md`. Copies of the docs and C++ files are in `backups/milkdrop-removal-2026-10-24/`.
 - `GEMINI.md` (content moved into `AGENTS.md` and the shader docs) and `MORPHING_PARTICLES_PALETTE_FIX.md` (its palette rules are now in `SHADERS.md` 4.3). The originals are kept in `backups/docs-2026-10-24/`.
