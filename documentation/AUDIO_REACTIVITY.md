@@ -261,6 +261,8 @@ Worked full examples in the same folder: `mandelbox_dive_v2.frag` (shockwaves, p
 
 In v3.0 the starter routes every audio value through an `AUDIO HOOKS BLOCK` in `main()` (`hueJump`, `twistWind`, `foldSnap`, `camSurge`, `zoomPunch`, `glowBoost`, `flash`, `exposureLift`), which is the pattern every audio pass should follow.
 
+`shaders/templates/textured_starter.frag` is the same starter with textures (noise lookup table, triplanar material, blue-noise dither) and one extra hook, `gritBoost` (treble raises surface grime contrast). See `TEXTURES.md`.
+
 ## 11.3 Audio Reactivity Testing
 Test with different music genres:
 - **Electronic**: Check bass response and stroboscopic effects

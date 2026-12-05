@@ -43,6 +43,12 @@ Requirements:
 - Rules: never multiply iTime by u_speed and never name a slider u_speed; treat step-exhausted
   rays as hits; weight glow by step length; guard atan(0,0) and divisions; constant loop bounds;
   camera path independent of hooks and clear of geometry; compute per-frame values once in main().
+- Textures (only if the brief needs them): follow TEXTURES.md. Say which textures and which iChannel
+  each uses, and declare a default for each on its sampler line; give every texture a procedural
+  fallback so the shader looks right with nothing bound; detect an empty channel with iChannelN_active
+  (declare it as int); use texelFetch for lookup tables and textureLod (filter mipmap) for materials;
+  decode sRGB albedo yourself; no samplerCube/sampler3D; start from
+  shaders/templates/textured_starter.frag.
 - Detail target: surface ornament at the level of SHADER_TECHNIQUES.md 9.14 (crisp emissive 2D SDF
   patterns on simple geometry, as in infinite_cathedral_corridor_v2.frag ornament()).
 - Target >= 45 fps at 1080p at default Quality.
@@ -75,6 +81,7 @@ Look at it at default settings, then sweep Preview Pulse 0 → 1 and every slide
 - [ ] Preview Pulse moves each hooked element in a way that would look good on a beat
 - [ ] Every element that should react has a hook with a clear `AUDIO_HOOK:` marker and range
 - [ ] FPS within budget at default Quality (SHADERS.md 11.2); Quality slider trades speed for detail
+- [ ] If it uses textures: it looks right with **nothing bound** (Debug View 2 shows which were found); every texture has a declared default and a procedural fallback; lookup tables use `texelFetch`; albedo is decoded from sRGB (`TEXTURES.md`)
 - [ ] Save a screenshot at Preview Pulse = 0 (the reference for the silent-look check in stage 3)
 
 ---
@@ -158,6 +165,7 @@ In this shader, change only the scale/range of hook <name> from <x> to <y> (or i
 - [ ] `glslangValidator -S frag file.frag` passes
 - [ ] Diff touches only: uniforms/helper added, hooks block right-hand sides, Debug View, Preview Pulse removal
 - [ ] With Audio Link off it matches the stage-1 screenshot
+- [ ] Texture detail that reacts to music (grime contrast, scroll amount) goes through a hook (`TEXTURES.md` recipe 7); with Audio Link off the texture look is unchanged
 - [ ] Debug View meters move; FPS unchanged within noise
 
 ---
@@ -181,3 +189,5 @@ Details in `AUDIO_REACTIVITY.md` section T.
 
 1. **Default:** save the finished file as `shaders/templates/<descriptive_name>.frag` and stop. It can be loaded from the app (or with `./RaymarchVibe -load=shaders/templates/<name>.frag`). Shader-only edits need the shader copy step from the README (`cmake -E copy_directory ../shaders shaders` in `build/`).
 2. **Only if Nic explicitly asks** to add it to the *Add Node* menu: add a factory declaration in `include/NodeTemplates.h`, implement it in `src/NodeTemplates.cpp`, and add an `ImGui::MenuItem` in `RenderNodeEditorWindow` (`src/main.cpp`) that calls `CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateMyNewEffect(), popup_pos);`. Ask first: "I have created the shader file. Would you like me to add it to the Add Node menu?"
+
+A shader that needs a library texture declares it as the sampler's default (`TEXTURES.md` 2) and names the texture in its header comment; the user can override it in Perform ▸ Inputs. The shader must still run if the texture is missing.

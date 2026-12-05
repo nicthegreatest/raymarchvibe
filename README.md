@@ -19,6 +19,7 @@ Repository: <https://github.com/nicthegreatest/raymarchvibe>
 *   **Video & audio recording:** record to MP4 or MOV (H.264, with AAC or lossless ALAC audio) through a built-in FFmpeg backend.
 *   **Scene saving:** save and load the whole workspace (node graph, shader code, parameters) as JSON.
 *   **Shadertoy import:** fetch shaders from Shadertoy.com by ID or URL and use them as nodes.
+*   **Textures:** a shader names a default picture on each `iChannel0`–`iChannel3` sampler line, you can pick another from the bundled CC0 library in `textures/` (noise, blue noise, tileable materials, volume atlases) in **Perform ▸ Inputs**, or link an Image Loader node. See [TEXTURES.md](documentation/TEXTURES.md).
 *   **UI themes:** several built-in themes.
 
 ## Dependencies
@@ -116,6 +117,7 @@ Notes:
 | [documentation/SHADER_WORKFLOW.md](documentation/SHADER_WORKFLOW.md) | The four-stage way to make a shader: visual pass → reactivity plan → audio pass → EQ tuning, with prompts and checklists |
 | [documentation/AUDIO_REACTIVITY.md](documentation/AUDIO_REACTIVITY.md) | Audio bands, conditioning, beats, mapping and tuning with the EQ |
 | [documentation/SHADER_TECHNIQUES.md](documentation/SHADER_TECHNIQUES.md) | Rendering techniques and quality references |
+| [documentation/TEXTURES.md](documentation/TEXTURES.md) | Textures in shaders: declared default textures and the `iChannel` pins, the Perform ▸ Inputs picker, the `textures/` library, colour space and GLSL recipes |
 | [documentation/PALETTE_FEATURE.md](documentation/PALETTE_FEATURE.md) | The palette colour picker in depth |
 | [documentation/CHANGELOG.md](documentation/CHANGELOG.md) | Version history |
 | [documentation/TODO.md](documentation/TODO.md) | Planned features and improvements |

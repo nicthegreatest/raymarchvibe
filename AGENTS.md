@@ -9,8 +9,9 @@ Read this first, whichever assistant or tool you are. It replaces the older `GEM
 | Writing or editing a shader (`.frag`) | `documentation/SHADERS.md` (start here), then `documentation/SHADER_WORKFLOW.md` |
 | Audio reactivity in shaders | `documentation/AUDIO_REACTIVITY.md` |
 | Visual techniques / quality bar | `documentation/SHADER_TECHNIQUES.md` (9.14 is the surface-detail reference) |
+| Textures: images, noise lookup tables, blue noise, materials, volume atlases | `documentation/TEXTURES.md`, then `textures/README.md` and `textures/manifest.json` |
 | Palette colour controls | `documentation/SHADERS.md` 4.3, `documentation/PALETTE_FEATURE.md` |
-| Starting templates | `shaders/templates/visual_starter.frag` (stage 1), `shaders/templates/audio_reactive_starter.frag` (stage 3) |
+| Starting templates | `shaders/templates/visual_starter.frag` (stage 1), `shaders/templates/audio_reactive_starter.frag` (stage 3), `shaders/templates/textured_starter.frag` (stage 3 plus textures) |
 | History / plans | `documentation/CHANGELOG.md`, `documentation/TODO.md` |
 
 ## Two kinds of task
@@ -50,6 +51,7 @@ See `README.md` for packages and steps (CMake, `FetchContent` deps, FFmpeg built
 - **ImGui `.ini` saving is disabled** (`io.IniFilename = nullptr` in `main.cpp`) so saved widget state cannot override shader defaults; the `.frag` is the single source of truth for default values. Window layout is therefore not persisted. Do not re-enable it without a design that separates user tweaks from shader defaults.
 - **Live recompile is transactional:** source, mode, pin links, control values, and the program change together only when compile and link succeed. A failure keeps the running shader and leaves the error in `m_compileErrorLog` (Console + editor markers). A successful Apply, F5, or hot reload still resets tweaked controls to the defaults in the source. Saved scenes and duplicates keep the values that were running.
 - **Uniforms are uploaded only if declared**; `u_speed` and `u_objectColor` are read by the app itself (SHADERS.md 4.4).
+- **Textures:** a standard-mode shader declares its textures on the `iChannel0`–`iChannel3` sampler lines (`// {"widget":"texture","default":"noise/rgba_256",...}`). The node gets one pin per declared channel and binds the default when nothing is linked or picked (Perform ▸ Inputs). `iChannelResolution` (`vec3[4]`) and `iChannelN_active` (`int`) are uploaded every frame but not injected, so declare what you read. Everything uploads as linear RGBA8: decode albedo in the shader and keep a procedural fallback. No cubemaps or 3D textures yet. Details and recipes: `documentation/TEXTURES.md`.
 - **Recording:** the microphone callback must not allocate or block; recording start, overwrite, and F1 share `beginRecording()` / `requestStartRecording()` in `main.cpp`. F1 does that only when no text field has keyboard focus. Full behaviour: "VideoRecorder reference" below.
 - **Adding a shader to the Add Node menu** is a C++ change: only on explicit request (steps in `SHADER_WORKFLOW.md`, "Delivering a shader").
 

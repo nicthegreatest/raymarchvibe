@@ -61,29 +61,31 @@ Edit a generator, re-run with `--only <id>`, then run `verify_textures.py`. Keep
   R = distance from hex edge, G = per-hex id, B = outline; `pcb_traces_512`: R = traces, G = pads/vias, B = glow;
   `worley_cells_rgba_256`: R = F1, G = F2−F1, B = cell id, A = F2).
 
-## Using a texture today (before declared defaults)
+## Using a texture
 
-1. Add an **Image Loader** node (or use *Load Texture* in a shader's Node Properties) and load the PNG from this folder.
-2. Wire its `out` into the shader node's input pin; pin *N* is bound to `iChannelN`.
-3. In the shader declare the sampler yourself if the shader runs in standard (non-`mainImage`) mode:
-   `uniform sampler2D iChannel0;`
-4. Sample with `texelFetch` / `textureLod` for exact lookups: the Image Loader currently hard-codes
-   `GL_REPEAT` + trilinear filtering, so `texture()` on a noise LUT will be smoothed (use `texelFetch`, or wait for the
-   per-texture wrap/filter controls). No sRGB decode happens in the loader, so decode albedo in the shader.
-
-Limits of the current app (see `TEXTURES_PLAN.md`): standard-mode shaders only have one input pin (`iChannel0`), there
-is no cubemap or 3D loader yet, and `iChannelResolution` is not uploaded (hard-code sizes, or use `textureSize()`).
-
-## After Phase 1: declared defaults
-
-Shaders will declare the texture they want in a widget comment; a node link on the pin overrides it. The manifest is
-written for this: each entry has a `sampler_hint` and a ready-to-paste `uniform_example`, e.g.
+Declare the texture on the shader's sampler line. The app gives each declared `iChannel0`-`iChannel3` a pin and binds the
+default when nothing is linked:
 
 ```glsl
-uniform sampler2D u_noise; // {"widget":"texture","default":"noise/rgba_256","filter":"linear","wrap":"repeat","colorspace":"linear"}
+uniform sampler2D iChannel0; // {"widget":"texture","default":"noise/rgba_256","filter":"linear","wrap":"repeat","colorspace":"linear"}
 ```
 
-`default` is the manifest id. Always keep a procedural fallback in the shader for when no texture is bound.
+* `default` is the manifest id (or a path relative to `textures/`, relative to the repo, or absolute). `filter` is
+  `nearest`, `linear` or `mipmap` (default `mipmap`, the only one that builds mip levels), `wrap` is `repeat`, `clamp`
+  or `mirror` (default `repeat`). `colorspace` is stored but ignored.
+* Only `iChannel0`-`iChannel3` are read; `u_*` samplers are ignored. Each manifest entry has a ready-to-paste
+  `uniform_example`: rename its uniform to `iChannelN`.
+* Per channel the app uses a linked node, then a pick from **Perform > Inputs > Library**, then the declared default,
+  then a 1x1 black stand-in. A missing file warns and shows an orange pin.
+* To use your own image, add an **Image Loader** node (it has Wrap and Filter controls) and link it to the pin.
+* Pictures upload as plain linear RGBA8 (1-3 channel files expand to RGBA, read them with `.r`), flipped vertically.
+  No sRGB decode happens, so decode albedo in the shader. Use `texelFetch` for exact lookups; `textureLod` with a
+  footprint LOD needs `"filter":"mipmap"`.
+* `iChannelResolution` (`vec3[4]`) and `iChannelN_active` (`int`) are uploaded every frame but not injected: declare
+  them to use them.
+
+Not supported yet: cubemaps and 3D textures (volumes ship as 2D atlases). Full guide: `documentation/TEXTURES.md`.
+Always keep a procedural fallback in the shader for when no texture is bound.
 
 ## Shader recipes (all compile-checked with glslangValidator, `#version 330 core`)
 

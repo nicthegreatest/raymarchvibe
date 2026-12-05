@@ -221,6 +221,18 @@ vec3 simplexGrid(vec2 p) {
 }
 ```
 
+#### 9.1.5a Texture-lookup noise and materials
+
+Hash noise is free, but a lookup table is faster at high octave counts and gives blue noise and real materials. Four techniques, with compile-checked code in `TEXTURES.md` section 5:
+
+- **Noise LUT:** value noise from `noise/rgba_256` or `gray_256` through `texelFetch`, with a hash fallback so the shader still runs when the texture is missing (recipes 1 and 2).
+- **iq's one-fetch 3D noise:** the Shadertoy RGBA noise holds two z-slices in R and G, so one bilinear fetch gives 3D value noise (recipe 3).
+- **Blue noise:** ray-start jitter and final-colour dither (`noise/blue_256`), hiding step banding in glow and fog at no extra step cost (recipe 4).
+- **Triplanar materials** with a footprint LOD, and **volume atlases** for clouds (recipes 5 and 6).
+
+Colour space, orientation and the loader's behaviour are in `TEXTURES.md` sections 1 and 4.
+
+
 #### 9.1.6 Advanced Space Transformations
 Sophisticated deformation and distortion techniques:
 
@@ -1037,7 +1049,7 @@ Budget: these layers cost roughly 3× a plain scene. Compute colour functions on
 
 #### 9.14.1 Core idea
 
-Keep the **3D geometry simple** (a box corridor, piers, a vault) and put **all fine detail into crisp emissive 2D SDF ornament** painted onto the surfaces. The ornament is evaluated **once per pixel at the hit point** (not in `map()`), so it costs almost nothing compared with marching extra geometry. Because it is analytic 2D distance (`exp(-d * k)`, `smoothstep` on SDFs), it stays sharp at any distance and resolution, with no texture blur and no raymarch noise.
+Keep the **3D geometry simple** (a box corridor, piers, a vault) and put **all fine detail into crisp emissive 2D SDF ornament** painted onto the surfaces. The ornament is evaluated **once per pixel at the hit point** (not in `map()`), so it costs almost nothing compared with marching extra geometry. Because it is analytic 2D distance (`exp(-d * k)`, `smoothstep` on SDFs), it stays sharp at any distance and resolution, with no texture blur and no raymarch noise. Photographic or noisy surface detail (stone, rust, grain) is the case where a texture beats an SDF: use triplanar mapping (`TEXTURES.md` recipe 5) and keep the ornament analytic.
 
 #### 9.14.2 Surface UV mapping: unfold the wall onto the floor
 

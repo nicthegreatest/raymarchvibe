@@ -13,6 +13,7 @@ This document is the **authoritative specification** for the format, rendering r
 | `SHADER_WORKFLOW.md` | The four-stage process with copy-paste prompts and Nic's sign-off checklist |
 | `AUDIO_REACTIVITY.md` | Audio uniforms, measured levels, the helper block, beat/drop detection, effect recipes, Debug View, EQ tuning |
 | `SHADER_TECHNIQUES.md` | Advanced SDF, colour, lighting, motion, post-processing, psychedelic toolkit, inspiration analysis |
+| `TEXTURES.md` | Declared default textures, the `iChannel` pins and Perform ▸ Inputs picker, the `textures/` library, colour space, texture recipes |
 
 ## 0. How shaders are made: the four-stage workflow
 
@@ -267,15 +268,19 @@ Declare the uniforms your shader uses. Each one is uploaded only if the compiled
 | `iAudioAmp` | `float` | Overall level: the mean of the absolute samples over the analysed audio block. Reads `0.0` when Audio Link is off | `iAudioAmp * 0.5` |
 | `iAudioBands` | `vec4` | Raw audio bands, clamped to 0..1 — see §3.1. Real music uses a small, band-dependent part of that range (§3.2); condition before use (§3.3) | `bandLevel(iAudioBands.z, 0.0005, 0.2, 0.0)` |
 | `iAudioBandsAtt` | `vec4` | The same four values through a snap-attack / ~250 ms-decay envelope, 0..1 — see §3.1–3.4 | `iAudioBandsAtt.y` |
-| `iChannel0` | `sampler2D` | Output texture of the node wired to input pin 0; a 1×1 black texture when nothing is connected | `texture(iChannel0, uv)` |
+| `iChannel0` | `sampler2D` | Output texture of the node wired to input pin 0; with nothing connected, the sampler's declared default texture if it has one (`TEXTURES.md` 2), else a 1×1 black stand-in | `texture(iChannel0, uv)` |
 | `iChannel1` | `sampler2D` | As `iChannel0`, for input pin 1 | `texture(iChannel1, uv)` |
 | `iChannel2` | `sampler2D` | As `iChannel0`, for input pin 2 | `texture(iChannel2, uv)` |
 | `iChannel3` | `sampler2D` | As `iChannel0`, for input pin 3 | `texture(iChannel3, uv)` |
+| `iChannelResolution` | `vec3[4]` | Width, height and 1.0 of each channel's texture (`0, 0, 0` for the 1×1 stand-in). Uploaded every frame, not injected: declare it | `iChannelResolution[0].xy` |
+| `iChannelN_active` | `int` (N = 0–3) | 1 when a linked node, a library pick or a declared default is bound, 0 for the stand-in. Uploaded every frame with `glUniform1i`, not injected: declare it as `int` (`TEXTURES.md` recipe 1) | `iChannel1_active != 0` |
 | `iFrame` | `int` | Frame counter, uploaded with `glUniform1i` **in Shadertoy mode only** — in the standard `void main()` path it is never uploaded, so a shader that declares it reads 0 | `float(iFrame)` |
 | `iTimeDelta` | `float` | Seconds since the previous frame — **Shadertoy mode only** | `iTimeDelta` |
 | `iMouse` | `vec4` | Mouse state — **Shadertoy mode only** | `iMouse.xy` |
 
 **Not provided:** there is no `iFps` and no `iProgress` uniform — the app has no lookup for either, so a shader that declares them silently reads `0.0`. Five in-repo templates still declare them, and none of the five reads the value (`bezier_fractal_visualizer.frag`, `gemini_bubble.frag`, `organic_audio_viz.frag`, `organic_fractal_tree.frag`, `viz_circular_audio.frag`).
+
+**Textures:** `iChannel0`–`iChannel3` are filled, per channel, by a linked node, then a library pick from **Perform ▸ Inputs**, then the default declared on the sampler line, then a 1×1 black stand-in. A standard shader gets one pin per declared `iChannelN` (up to four); a Shadertoy-mode shader always has four. Everything uploads as linear `GL_RGBA8` with a vertical flip, so decode albedo yourself, and keep a procedural fallback. Workflow, declaration syntax, the `textures/` library and recipes: `TEXTURES.md`.
 
 
 **Audio uniforms** (`iAudioAmp`, `iAudioBands`, `iAudioBandsAtt`): their exact semantics (bins, normalisation, envelope), measured real-world levels, the paste-ready helper and beat detection are in `AUDIO_REACTIVITY.md` (3.1–3.4). A visual-pass shader (stage 1) declares **none** of them.
@@ -547,7 +552,7 @@ Consequences:
 
 ### 5.1 Input Channels (`iChannel0`–`iChannel3`)
 
-Each `iChannelN` is bound to the output texture of the node wired to input pin N of this node. With nothing connected the app binds a 1×1 black dummy texture (`ShaderEffect::InitializeDummyTexture`, `src/ShaderEffect.cpp`). Sampling `iChannel0` therefore reads an **upstream node's output, not this node's own previous frame** — the app has no ping-pong feedback buffer, and a cyclic graph is not rendered as feedback either — nodes are rendered in topological order and a cycle is reported as a graph error (`src/main.cpp:2210`). The persist/decay idiom below therefore blends against the input node's output (black if nothing is wired there), not against the last frame.
+Each `iChannelN` is bound to the output texture of the node wired to input pin N of this node. With nothing connected the app binds the sampler's declared default texture (5.4), or if there is none a 1×1 black dummy texture (`ShaderEffect::InitializeDummyTexture`, `src/ShaderEffect.cpp`). Sampling `iChannel0` therefore reads an **upstream node's output, not this node's own previous frame** — the app has no ping-pong feedback buffer, and a cyclic graph is not rendered as feedback either — nodes are rendered in topological order and a cycle is reported as a graph error (`src/main.cpp:2210`). The persist/decay idiom below therefore blends against the input node's output (black if nothing is wired there), not against the last frame.
 
 ```glsl
 void main() {
@@ -564,13 +569,34 @@ void main() {
 
 > **Open question (owner decision):** whether a node gets a real self-feedback buffer, or whether self-feedback stays documented as unsupported (tracked as H4). Until that is decided, do not write shaders that depend on reading their own previous frame.
 
+**Library textures versus node inputs.** A node link on pin N always wins. Without one, the channel uses a texture picked in **Perform ▸ Inputs ▸ Library**, then the default declared on the sampler line (5.4), then the 1×1 black stand-in. Bundled images in `textures/` (noise, blue noise, materials, volume atlases) enter either way: as a declared default or pick, or through an **Image Loader** node. See `TEXTURES.md` sections 1 and 2.
+
 ### 5.2 Input Pin Conventions
-Shaders may receive inputs from other nodes via `iChannel1-3` uniforms. Each input pin should be documented in the shader comments.
+Shaders may receive inputs from other nodes via `iChannel1-3` uniforms. Each input pin should be documented in the shader comments. A standard shader gets one pin per declared `iChannelN` (up to four; see 5.4).
 
 ### 5.3 Metalness/Roughness Outputs (Future)
 Advanced shaders should output material properties as `.a` channel:
 - **RGB:** Final color
 - **A:** Material properties (metalness, roughness, etc.)
+
+### 5.4 Textures
+
+Full guide: `TEXTURES.md`. Declare a default texture on the sampler line (same JSON comment style as the slider widgets):
+
+```glsl
+uniform sampler2D iChannel0; // {"widget":"texture","default":"noise/rgba_256","filter":"linear","wrap":"repeat","colorspace":"linear"}
+```
+
+- **Keys.** `widget` (`"texture"`, an alias for `default`), `default` (a library id, a path relative to `textures/`, relative to the repo, or absolute), `filter` (`nearest`, `linear`, `mipmap`; default `mipmap`), `wrap` (`repeat`, `clamp`, `mirror`; default `repeat`), `colorspace` (stored but ignored: everything uploads as linear `GL_RGBA8`). Only `iChannel0`–`iChannel3` are read; `u_*` samplers are ignored. A sampler line with no comment still gets a pin. Bad JSON logs a console warning and gives no default.
+- **Which texture a channel uses:** a linked node, then a **Perform ▸ Inputs** library pick (saved as `texture_overrides`), then the declared default, then the 1×1 black stand-in. A missing file logs a warning, shows an orange pin and binds the stand-in.
+- **Pins.** A standard shader gets enough pins to reach the highest declared `iChannelN` (1 to 4). Shadertoy mode stays at four and ignores declared defaults.
+- **Companion uniforms** (declare what you read): `uniform vec3 iChannelResolution[4];` and `uniform int iChannelN_active;`.
+- **Keep a procedural fallback.** Detect an empty channel once per pixel in `main()` with `iChannelN_active` (and a `textureSize` check as a harmless fallback) and branch.
+- **Lookup tables use `texelFetch`** (exact texels; wrap the integer coordinate yourself). Materials use `textureLod` with a footprint-based LOD on a `"filter":"mipmap"` sampler: a raymarcher has no usable derivatives at the hit, and mip levels exist only for `mipmap`.
+- **Albedo is sRGB, data is linear.** Decode albedo yourself (`pow(c, vec3(2.2))`); never decode noise, masks or heights. 1-channel PNGs are expanded to RGBA: read them with `.r`.
+- Do not declare `samplerCube` or `sampler3D` (cubemaps and 3D textures are not supported yet) and do not expect the previous frame in `iChannel0` (5.1).
+- A `void main()` shader must not contain the text `mainImage` (even in a comment): that switches the node to Shadertoy mode.
+- Starter: `shaders/templates/textured_starter.frag`.
 
 ## 6. The `AUDIO_HOOK` convention
 
@@ -627,6 +653,8 @@ The `GL_INVALID_OPERATION` error can occur if `iChannel` uniforms (e.g., `iChann
 
 **Best Practice:**
 If your shader declares `iChannelX` uniforms, ensure that the C++ `ShaderEffect` class correctly initializes the uniform locations (e.g., to `-1` if the uniform is not found in the shader) and that a valid texture (even a dummy 1x1 black texture) is bound to the corresponding texture unit (`GL_TEXTURE0 + X`) before rendering. This prevents OpenGL from encountering an invalid state.
+
+A declared `iChannelN` that nothing feeds reads the 1×1 black stand-in (or its declared default texture), so sampling it is safe but may return black: detect it (`iChannelN_active`) instead of multiplying by it. See `TEXTURES.md` recipe 1.
 
 ### 7.5 Raymarching & audio gotchas (learned the hard way)
 
@@ -697,6 +725,7 @@ A camera that clips into geometry for even one frame breaks the spell. Make clea
 |---|---|---|
 | `shaders/templates/visual_starter.frag` | 1 (visual pass) | Compiling tunnel scene with **no audio**: palette, Quality, Fog/Glow/Exposure, Camera Speed, a `Preview Pulse` slider, and a hooks block with five example `AUDIO_HOOK` markers (`ribSwell`, `glowBoost`, `tunnelTwist`, `flash`, `sparkle`). Camera-safe twist, step-length glow, exhausted rays as hits, `atan` guard. |
 | `shaders/templates/audio_reactive_starter.frag` | 3 (audio pass reference) | The same kind of scene with the standard audio helper, stateless beats, Debug View meters and the Trip Intensity master, wired **through** a hooks block. See `AUDIO_REACTIVITY.md` 10.3. |
+| `shaders/templates/textured_starter.frag` | 3 + textures | `audio_reactive_starter.frag` plus declared defaults on `iChannel0`–`iChannel2`: a noise lookup table (`texelFetch`, hash fallback), an optional triplanar material with a toggle, and a blue-noise dither. Looks right with nothing bound. Debug View 2 shows which textures were found. See `TEXTURES.md` 7. |
 
 The structural outline (former 10.1) and the progressive enhancement path (former 10.2) are in `SHADER_TECHNIQUES.md`.
 

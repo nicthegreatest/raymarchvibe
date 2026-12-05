@@ -8,7 +8,7 @@ uniform vec2 iResolution;
 uniform float iTime;
 uniform vec4 iAudioBands;      // x=bass, y=mids, z=treble, w=all
 uniform vec4 iAudioBandsAtt;  // Smoothed attack variants
-uniform sampler2D iChannel0;   // Feedback buffer
+uniform sampler2D iChannel0;   // Input pin 0 (upstream node; NOT a feedback buffer: the app has none)
 
 // === Creative Controls - SEMANTIC PALETTE NAMES ===
 uniform vec3 PrimaryColor = vec3(0.8, 0.4, 1.0); // {"widget":"color", "palette":true}
