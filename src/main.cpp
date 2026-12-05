@@ -68,6 +68,7 @@
 #include "TextureCache.h"
 #include "InputOwnership.h"
 #include "PerformLayout.h"
+#include "OutputWindow.h"
 #include "Playlist.h"
 #include "TimelineModel.h"
 #include "Utils.h"
@@ -310,6 +311,73 @@ static bool g_enableAudioLink = false; // Changed to false
 static ImFont* g_audioTitleFont = nullptr;
 static ImFont* g_audioSmallFont = nullptr;
 static std::string g_consoleLog = "Welcome to RaymarchVibe Demoscene Tool!";
+
+// Second window that shows the composited frame. One struct, so the rest of the file
+// does not grow another set of globals. The blit program is compiled on the main
+// context (programs are shared). The VAO is created in the output context.
+constexpr int kOutputWindowedDefaultW = 1280;
+constexpr int kOutputWindowedDefaultH = 720;
+// 5px glyphs plus a 1px gap, scaled so the menu is readable on a projector.
+constexpr int kOutputMenuScale = 3;
+constexpr int kOutputMenuAdvance = 6 * kOutputMenuScale;
+constexpr int kOutputMenuItemHeight = 12 * kOutputMenuScale;
+constexpr int kOutputMenuGutter = 9 * kOutputMenuScale;
+constexpr int kOutputMenuPad = 4 * kOutputMenuScale;
+constexpr int kOutputMenuLabelChars = 21; // "Fullscreen Borderless"
+constexpr int kOutputMenuWidth =
+    kOutputMenuGutter + kOutputMenuLabelChars * kOutputMenuAdvance + kOutputMenuPad;
+
+struct OutputWindowGL {
+    GLFWwindow* mainWindow = nullptr;
+    GLFWwindow* window = nullptr;
+    // Non-null only while fullscreen on a monitor that is still connected.
+    GLFWmonitor* monitor = nullptr;
+    OutputWindowSettings settings;
+    std::vector<MonitorInfo> monitors;
+    std::vector<GLFWmonitor*> monitorPtrs;
+    GLuint program = 0;
+    GLuint vao = 0;
+    GLuint vbo = 0;
+    GLint textureUniform = -1;
+    int windowedX = 80;
+    int windowedY = 80;
+    int windowedW = kOutputWindowedDefaultW;
+    int windowedH = kOutputWindowedDefaultH;
+    bool closeRequested = false;
+    bool ignoreF9UntilRelease = false;
+    bool ignoreEscapeUntilRelease = false;
+    bool contextErrorLogged = false;
+    // Right-click menu. Drawn in this window only, so it never enters a recording.
+    OutputMenuState menu;
+    int menuAnchorX = 0;
+    int menuAnchorY = 0;
+    GLuint menuProgram = 0;
+    GLuint menuVao = 0;
+    GLuint menuVbo = 0;
+};
+
+static OutputWindowGL g_output;
+
+static void LogOutputSettings(const std::string& error);
+static void RefreshOutputMonitors();
+static void RememberWindowedRect();
+static void MoveOutputToWindowed();
+static void MoveOutputToMonitor(int index);
+static void DestroyOutputWindow();
+static void EnsureOutputWindow();
+static void SetOutputOpen(bool open);
+static void SelectOutputWindowed();
+static void SelectOutputMonitor(int index);
+static void NoteMissingOutputMonitor();
+static void PollOutputWindowClose();
+static void PresentOutputWindow(GLuint texture, int sourceW, int sourceH);
+static void LoadAndApplyOutputWindow();
+static void OutputMonitorCallback(GLFWmonitor* monitor, int event);
+static void OutputKeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
+static void OutputMouseButtonCallback(GLFWwindow* window, int button, int action, int mods);
+static void FullscreenOutputOnCurrentMonitor();
+static void ApplyOutputCursor();
+
 static float g_mouseState[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 static bool g_timeline_paused = false; // Reverted to false for default playback
 // static float g_timeline_time = 0.0f; // This will be g_timelineState.currentTime_seconds // Unused variable
@@ -1096,6 +1164,34 @@ void RenderMenuBar() {
             bool graphOpen = g_performLayout.GraphVisible();
             if (ImGui::MenuItem("Graph", "F2", &graphOpen))
                 g_performLayout.SetGraphVisible(graphOpen);
+            ImGui::Separator();
+            bool outputOpen = g_output.settings.open;
+            if (ImGui::MenuItem("Output Window", "F9", &outputOpen))
+                SetOutputOpen(outputOpen);
+            if (ImGui::BeginMenu("Output Display")) {
+                RefreshOutputMonitors();
+                NoteMissingOutputMonitor();
+                bool marked = false;
+                for (int index = 0; index < static_cast<int>(g_output.monitors.size()); ++index) {
+                    const MonitorInfo& info = g_output.monitors[index];
+                    const bool selected = !marked
+                        && !g_output.settings.windowed
+                        && !g_output.settings.displayName.empty()
+                        && info.name == g_output.settings.displayName;
+                    if (selected)
+                        marked = true;
+                    std::string label = MonitorLabel(info.name.empty() ? nullptr : info.name.c_str(),
+                                                     info.width, info.height, index + 1);
+                    // ImGui uses the label as the id. Two displays can share a name.
+                    label += "##output-monitor-";
+                    label += std::to_string(index);
+                    if (ImGui::MenuItem(label.c_str(), nullptr, selected))
+                        SelectOutputMonitor(index);
+                }
+                if (ImGui::MenuItem("Windowed", nullptr, g_output.settings.windowed))
+                    SelectOutputWindowed();
+                ImGui::EndMenu();
+            }
             ImGui::Separator();
             ImGui::MenuItem("Shader Editor", nullptr, &g_showShaderEditorWindow);
             ImGui::MenuItem("Console", nullptr, &g_showConsoleWindow);
@@ -2670,7 +2766,9 @@ void RenderHelpWindow() {
     ImGui::BulletText("F6: Show or hide this Help");
     ImGui::BulletText("F7: Show or hide the keyboard map for the active shader, including MIDI bindings");
     ImGui::BulletText("F8: Playlist");
-    ImGui::BulletText("Playlist next: Right arrow or Page Down. Previous: Left arrow or Page Up. A slider bind on the live shader wins for those keys and for F8. M beside Next and Prev learns a global MIDI note or CC");
+    ImGui::BulletText("F9: Show or hide the projector output window (View > Output Window / Output Display)");
+    ImGui::BulletText("Windowed output has a title bar you can drag. Right-click the output window for Fullscreen Borderless or Windowed, including on this display");
+    ImGui::BulletText("Playlist next: Right arrow or Page Down. Previous: Left arrow or Page Up. A slider bind on the live shader wins for those keys and for F8 and F9. M beside Next and Prev learns a global MIDI note or CC");
     ImGui::BulletText("Space: Show or hide the interface");
     ImGui::BulletText("Shift+click a node: Cut (instant switch)");
     ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse), right-click resets, L locks");
@@ -4209,6 +4307,990 @@ void RenderAudioReactivityWindow() {
     ImGui::End();
 }
 
+static const char* kOutputVertexSrc =
+    "#version 330 core\n"
+    "layout (location = 0) in vec2 aPos;\n"
+    "layout (location = 1) in vec2 aTexCoords;\n"
+    "out vec2 TexCoords;\n"
+    "void main() {\n"
+    "    gl_Position = vec4(aPos, 0.0, 1.0);\n"
+    "    TexCoords = aTexCoords;\n"
+    "}\n";
+
+static const char* kOutputFragmentSrc =
+    "#version 330 core\n"
+    "out vec4 FragColor;\n"
+    "in vec2 TexCoords;\n"
+    "uniform sampler2D screenTexture;\n"
+    "void main() {\n"
+    "    FragColor = texture(screenTexture, TexCoords);\n"
+    "}\n";
+
+// Solid quads for the output menu. ImGui's backends stay bound to the main window.
+static const char* kOutputMenuVertexSrc =
+    "#version 330 core\n"
+    "layout (location = 0) in vec2 aPos;\n"
+    "layout (location = 1) in vec3 aColor;\n"
+    "out vec3 vColor;\n"
+    "void main() {\n"
+    "    vColor = aColor;\n"
+    "    gl_Position = vec4(aPos, 0.0, 1.0);\n"
+    "}\n";
+
+static const char* kOutputMenuFragmentSrc =
+    "#version 330 core\n"
+    "in vec3 vColor;\n"
+    "out vec4 FragColor;\n"
+    "void main() {\n"
+    "    FragColor = vec4(vColor, 1.0);\n"
+    "}\n";
+
+static void LogOutputSettings(const std::string& error) {
+    if (error.empty())
+        return;
+    g_consoleLog += error;
+    if (error.back() != '\n')
+        g_consoleLog += '\n';
+}
+
+static void RefreshOutputMonitors() {
+    g_output.monitors.clear();
+    g_output.monitorPtrs.clear();
+    int count = 0;
+    GLFWmonitor** list = glfwGetMonitors(&count);
+    if (list == nullptr || count <= 0)
+        return;
+    for (int index = 0; index < count; ++index) {
+        GLFWmonitor* monitor = list[index];
+        MonitorInfo info;
+        if (monitor != nullptr) {
+            if (const char* raw = glfwGetMonitorName(monitor))
+                info.name = raw;
+            if (const GLFWvidmode* mode = glfwGetVideoMode(monitor)) {
+                info.width = mode->width;
+                info.height = mode->height;
+                info.refreshHz = mode->refreshRate;
+            }
+        }
+        g_output.monitors.push_back(info);
+        g_output.monitorPtrs.push_back(monitor);
+    }
+}
+
+// Index into the same glfwGetMonitors order RefreshOutputMonitors stores.
+// -1 when the window's centre is not on a display we can name.
+static int MainWindowMonitorIndex() {
+    GLFWwindow* window = g_output.mainWindow;
+    if (window == nullptr)
+        return -1;
+    int windowX = 0;
+    int windowY = 0;
+    int windowW = 0;
+    int windowH = 0;
+    glfwGetWindowPos(window, &windowX, &windowY);
+    glfwGetWindowSize(window, &windowW, &windowH);
+    if (windowW <= 0)
+        windowW = 1;
+    if (windowH <= 0)
+        windowH = 1;
+    const int centreX = windowX + windowW / 2;
+    const int centreY = windowY + windowH / 2;
+    int count = 0;
+    GLFWmonitor** list = glfwGetMonitors(&count);
+    if (list == nullptr || count <= 0)
+        return -1;
+    for (int index = 0; index < count; ++index) {
+        if (list[index] == nullptr)
+            continue;
+        int monitorX = 0;
+        int monitorY = 0;
+        glfwGetMonitorPos(list[index], &monitorX, &monitorY);
+        const GLFWvidmode* mode = glfwGetVideoMode(list[index]);
+        if (mode == nullptr || mode->width <= 0 || mode->height <= 0)
+            continue;
+        if (centreX >= monitorX && centreY >= monitorY
+            && centreX < monitorX + mode->width && centreY < monitorY + mode->height)
+            return index;
+    }
+    return -1;
+}
+
+static void RememberWindowedRect() {
+    if (g_output.window == nullptr || g_output.monitor != nullptr)
+        return;
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    glfwGetWindowPos(g_output.window, &x, &y);
+    glfwGetWindowSize(g_output.window, &w, &h);
+    if (w > 0 && h > 0) {
+        g_output.windowedX = x;
+        g_output.windowedY = y;
+        g_output.windowedW = w;
+        g_output.windowedH = h;
+    }
+}
+
+static void FocusMainWindow() {
+    if (g_output.mainWindow != nullptr)
+        glfwFocusWindow(g_output.mainWindow);
+}
+
+static void ApplyOutputCursor() {
+    if (g_output.window == nullptr)
+        return;
+    // Fullscreen hides the pointer. The menu and a windowed title bar both need it.
+    const bool fullscreen = !g_output.settings.windowed && g_output.monitor != nullptr;
+    const bool show = !fullscreen || g_output.menu.open;
+    glfwSetInputMode(g_output.window, GLFW_CURSOR, show ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_HIDDEN);
+}
+
+static void MoveOutputToWindowed() {
+    if (g_output.window == nullptr)
+        return;
+    g_output.monitor = nullptr;
+    g_output.settings.windowed = true;
+    const int w = g_output.windowedW > 0 ? g_output.windowedW : kOutputWindowedDefaultW;
+    const int h = g_output.windowedH > 0 ? g_output.windowedH : kOutputWindowedDefaultH;
+    glfwSetWindowMonitor(g_output.window, nullptr, g_output.windowedX, g_output.windowedY, w, h, 0);
+    // The title bar is the only handle for dragging onto another screen.
+    glfwSetWindowAttrib(g_output.window, GLFW_DECORATED, GLFW_TRUE);
+    g_output.menu.open = false;
+    ApplyOutputCursor();
+    FocusMainWindow();
+}
+
+static void MoveOutputToMonitor(int index) {
+    if (g_output.window == nullptr || index < 0 || index >= static_cast<int>(g_output.monitorPtrs.size()))
+        return;
+    GLFWmonitor* monitor = g_output.monitorPtrs[index];
+    const GLFWvidmode* mode = monitor != nullptr ? glfwGetVideoMode(monitor) : nullptr;
+    if (monitor == nullptr || mode == nullptr) {
+        g_consoleLog += "Output window: no video mode for that display; staying windowed.\n";
+        g_output.settings.windowed = true;
+        if (g_output.monitor != nullptr)
+            MoveOutputToWindowed();
+        return;
+    }
+    RememberWindowedRect();
+    g_output.monitor = monitor;
+    g_output.settings.windowed = false;
+    if (index < static_cast<int>(g_output.monitors.size()))
+        g_output.settings.displayName = g_output.monitors[index].name;
+    // Decorations off first: on Wayland, toggling after SetWindowMonitor can be ignored.
+    // Leave this window focused; yanking keys back to the app can drop the fullscreen request.
+    glfwSetWindowAttrib(g_output.window, GLFW_DECORATED, GLFW_FALSE);
+    glfwSetWindowMonitor(g_output.window, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+    g_output.menu.open = false;
+    ApplyOutputCursor();
+}
+
+static GLuint CompileOutputStage(GLenum type, const char* source, const char* label) {
+    const GLuint shader = glCreateShader(type);
+    if (shader == 0)
+        return 0;
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint compiled = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (!compiled) {
+        char info[512];
+        info[0] = '\0';
+        glGetShaderInfoLog(shader, static_cast<GLsizei>(sizeof(info)), nullptr, info);
+        g_consoleLog += "Output window: ";
+        g_consoleLog += label;
+        g_consoleLog += " shader failed: ";
+        g_consoleLog += info;
+        g_consoleLog += '\n';
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+// Compiled once on the main context so opening the output window does not stall a frame.
+// Programs are shared with the output context. VAOs are not, so the mesh is separate.
+static bool CompileOutputBlitProgram() {
+    if (g_output.program != 0)
+        return true;
+    const GLuint vertex = CompileOutputStage(GL_VERTEX_SHADER, kOutputVertexSrc, "vertex");
+    const GLuint fragment = CompileOutputStage(GL_FRAGMENT_SHADER, kOutputFragmentSrc, "fragment");
+    if (vertex == 0 || fragment == 0) {
+        if (vertex != 0)
+            glDeleteShader(vertex);
+        if (fragment != 0)
+            glDeleteShader(fragment);
+        return false;
+    }
+    const GLuint program = glCreateProgram();
+    glAttachShader(program, vertex);
+    glAttachShader(program, fragment);
+    glLinkProgram(program);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char info[512];
+        info[0] = '\0';
+        glGetProgramInfoLog(program, static_cast<GLsizei>(sizeof(info)), nullptr, info);
+        g_consoleLog += "Output window: blit program failed: ";
+        g_consoleLog += info;
+        g_consoleLog += '\n';
+        glDeleteProgram(program);
+        return false;
+    }
+    g_output.program = program;
+    g_output.textureUniform = glGetUniformLocation(program, "screenTexture");
+    return true;
+}
+
+static bool CompileOutputMenuProgram() {
+    if (g_output.menuProgram != 0)
+        return true;
+    const GLuint vertex = CompileOutputStage(GL_VERTEX_SHADER, kOutputMenuVertexSrc, "menu vertex");
+    const GLuint fragment = CompileOutputStage(GL_FRAGMENT_SHADER, kOutputMenuFragmentSrc, "menu fragment");
+    if (vertex == 0 || fragment == 0) {
+        if (vertex != 0)
+            glDeleteShader(vertex);
+        if (fragment != 0)
+            glDeleteShader(fragment);
+        return false;
+    }
+    const GLuint program = glCreateProgram();
+    glAttachShader(program, vertex);
+    glAttachShader(program, fragment);
+    glLinkProgram(program);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char info[512];
+        info[0] = '\0';
+        glGetProgramInfoLog(program, static_cast<GLsizei>(sizeof(info)), nullptr, info);
+        g_consoleLog += "Output window: menu program failed: ";
+        g_consoleLog += info;
+        g_consoleLog += '\n';
+        glDeleteProgram(program);
+        return false;
+    }
+    g_output.menuProgram = program;
+    return true;
+}
+
+// The output context must be current. The main renderer’s VAO is not shared.
+static bool CreateOutputVao() {
+    if (g_output.vao != 0 && g_output.vbo != 0)
+        return true;
+    const float quad[] = {
+        -1.0f,  1.0f,  0.0f, 1.0f,
+        -1.0f, -1.0f,  0.0f, 0.0f,
+         1.0f, -1.0f,  1.0f, 0.0f,
+        -1.0f,  1.0f,  0.0f, 1.0f,
+         1.0f, -1.0f,  1.0f, 0.0f,
+         1.0f,  1.0f,  1.0f, 1.0f
+    };
+    glGenVertexArrays(1, &g_output.vao);
+    glGenBuffers(1, &g_output.vbo);
+    if (g_output.vao == 0 || g_output.vbo == 0)
+        return false;
+    glBindVertexArray(g_output.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, g_output.vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    return true;
+}
+
+// The menu VAO is not shared, so it is created in the output context with the blit mesh.
+static bool CreateOutputMenuVao() {
+    if (g_output.menuVao != 0 && g_output.menuVbo != 0)
+        return true;
+    glGenVertexArrays(1, &g_output.menuVao);
+    glGenBuffers(1, &g_output.menuVbo);
+    if (g_output.menuVao == 0 || g_output.menuVbo == 0)
+        return false;
+    const float dummy = 0.0f;
+    glBindVertexArray(g_output.menuVao);
+    glBindBuffer(GL_ARRAY_BUFFER, g_output.menuVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(dummy), &dummy, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(2 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    return true;
+}
+
+// Hints apply to the next glfwCreateWindow. Restore them before returning so a later
+// window is unaffected. Context version and profile stay as the main window left them.
+struct OutputHintScope {
+    explicit OutputHintScope(bool decorated) {
+        // Windowed needs a title bar. Fullscreen stays borderless.
+        glfwWindowHint(GLFW_DECORATED, decorated ? GLFW_TRUE : GLFW_FALSE);
+        glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+        glfwWindowHint(GLFW_FOCUSED, GLFW_FALSE);
+        glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
+        glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+        // Otherwise a fullscreen output iconifies the moment the main window takes the keys back.
+        glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
+    }
+    ~OutputHintScope() {
+        glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
+        glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+        glfwWindowHint(GLFW_FOCUSED, GLFW_TRUE);
+        glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_TRUE);
+        glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+        glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_TRUE);
+    }
+    OutputHintScope(const OutputHintScope&) = delete;
+    OutputHintScope& operator=(const OutputHintScope&) = delete;
+};
+
+static void ReleaseOutputBlitProgram() {
+    if (g_output.program != 0) {
+        glDeleteProgram(g_output.program);
+        g_output.program = 0;
+        g_output.textureUniform = -1;
+    }
+    if (g_output.menuProgram != 0) {
+        glDeleteProgram(g_output.menuProgram);
+        g_output.menuProgram = 0;
+    }
+}
+
+static void DestroyOutputWindow() {
+    if (g_output.window == nullptr) {
+        g_output.monitor = nullptr;
+        g_output.vao = 0;
+        g_output.vbo = 0;
+        g_output.menuVao = 0;
+        g_output.menuVbo = 0;
+        g_output.menu = {};
+        return;
+    }
+    GLFWwindow* previous = glfwGetCurrentContext();
+    glfwMakeContextCurrent(g_output.window);
+    // VAOs are not shared. Deleting them in the main context could hit the renderer's quad.
+    // The blit program stays: it is shared, and the next open should not compile again.
+    if (glfwGetCurrentContext() == g_output.window) {
+        if (g_output.vao != 0)
+            glDeleteVertexArrays(1, &g_output.vao);
+        if (g_output.vbo != 0)
+            glDeleteBuffers(1, &g_output.vbo);
+        if (g_output.menuVao != 0)
+            glDeleteVertexArrays(1, &g_output.menuVao);
+        if (g_output.menuVbo != 0)
+            glDeleteBuffers(1, &g_output.menuVbo);
+    }
+    g_output.vao = 0;
+    g_output.vbo = 0;
+    g_output.menuVao = 0;
+    g_output.menuVbo = 0;
+    g_output.menu = {};
+    GLFWwindow* restore = previous == g_output.window ? g_output.mainWindow : previous;
+    glfwMakeContextCurrent(restore);
+    glfwDestroyWindow(g_output.window);
+    g_output.window = nullptr;
+    g_output.monitor = nullptr;
+}
+
+static void EnsureOutputWindow() {
+    if (g_output.window != nullptr || !g_output.settings.open)
+        return;
+    if (g_output.mainWindow == nullptr) {
+        g_consoleLog += "Output window: the main window is not ready.\n";
+        g_output.settings.open = false;
+        return;
+    }
+
+    RefreshOutputMonitors();
+    const bool wantedFullscreen = !g_output.settings.windowed;
+    const std::string savedName = g_output.settings.displayName;
+    GLFWmonitor* fullscreen = nullptr;
+    int width = g_output.windowedW > 0 ? g_output.windowedW : kOutputWindowedDefaultW;
+    int height = g_output.windowedH > 0 ? g_output.windowedH : kOutputWindowedDefaultH;
+    if (wantedFullscreen) {
+        const int mainIndex = MainWindowMonitorIndex();
+        const int index = ResolveOutputMonitor(savedName, g_output.monitors, mainIndex);
+        if (index < 0 || index >= static_cast<int>(g_output.monitorPtrs.size())) {
+            g_output.settings.windowed = true;
+            if (g_output.monitors.empty())
+                g_consoleLog += "Output window: no display is connected; opening windowed.\n";
+            else if (static_cast<int>(g_output.monitors.size()) == 1)
+                g_consoleLog += "Output display stays windowed; it is the only monitor.\n";
+            else if (!savedName.empty())
+                g_consoleLog += "Output display " + savedName + " disconnected; output window is now windowed.\n";
+        } else {
+            GLFWmonitor* monitor = g_output.monitorPtrs[index];
+            const GLFWvidmode* mode = monitor != nullptr ? glfwGetVideoMode(monitor) : nullptr;
+            if (monitor == nullptr || mode == nullptr) {
+                g_consoleLog += "Output window: no video mode for that display; opening windowed.\n";
+                g_output.settings.windowed = true;
+            } else {
+                fullscreen = monitor;
+                width = mode->width;
+                height = mode->height;
+                g_output.settings.windowed = false;
+                g_output.settings.displayName = g_output.monitors[index].name;
+                if (!savedName.empty() && savedName != g_output.monitors[index].name) {
+                    g_consoleLog += "Output display " + savedName + " is not connected; output window is using "
+                        + g_output.monitors[index].name + ".\n";
+                }
+            }
+        }
+    }
+
+    GLFWwindow* created = nullptr;
+    {
+        OutputHintScope hints(fullscreen == nullptr);
+        created = glfwCreateWindow(width, height, "RaymarchVibe Output", fullscreen, g_output.mainWindow);
+    }
+    if (created == nullptr) {
+        g_consoleLog += "Output window: could not create the window.\n";
+        g_output.settings.open = false;
+        return;
+    }
+
+    g_output.window = created;
+    g_output.monitor = fullscreen;
+    // The main framebuffer callback resizes node and blend targets. This window must not have it.
+    // The mouse callback only serves this window's menu. It does not write iMouse.
+    glfwSetKeyCallback(created, OutputKeyCallback);
+    glfwSetMouseButtonCallback(created, OutputMouseButtonCallback);
+    ApplyOutputCursor();
+    // The hint covers creation. Set the attribute too so a later monitor switch is not the only path.
+    glfwSetWindowAttrib(created, GLFW_DECORATED, fullscreen == nullptr ? GLFW_TRUE : GLFW_FALSE);
+    if (fullscreen == nullptr)
+        glfwSetWindowPos(created, g_output.windowedX, g_output.windowedY);
+
+    GLFWwindow* previous = glfwGetCurrentContext();
+    glfwMakeContextCurrent(created);
+    // The output swap must not wait on its own vsync. The main window's interval is not touched.
+    glfwSwapInterval(0);
+    const bool meshReady = CreateOutputVao();
+    const bool menuReady = CreateOutputMenuVao();
+    glfwMakeContextCurrent(previous);
+    if (g_output.program == 0)
+        g_consoleLog += "Output window: the picture blit failed to compile; the output stays black.\n";
+    else if (!meshReady)
+        g_consoleLog += "Output window: could not create the blit mesh; the output stays black.\n";
+    if (!menuReady)
+        g_consoleLog += "Output window: the mode menu could not be created.\n";
+    FocusMainWindow();
+}
+
+static void SetOutputOpen(bool open) {
+    if (open == g_output.settings.open && open == (g_output.window != nullptr))
+        return;
+    g_output.settings.open = open;
+    if (open)
+        EnsureOutputWindow();
+    else {
+        g_output.closeRequested = false;
+        DestroyOutputWindow();
+    }
+    LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+}
+
+static void SelectOutputWindowed() {
+    g_output.settings.windowed = true;
+    if (g_output.window != nullptr)
+        MoveOutputToWindowed();
+    LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+}
+
+static void SelectOutputMonitor(int index) {
+    RefreshOutputMonitors();
+    if (index < 0 || index >= static_cast<int>(g_output.monitors.size())) {
+        SelectOutputWindowed();
+        return;
+    }
+    const int resolved = OutputMonitorAvoidingMainPanel(
+        index, static_cast<int>(g_output.monitors.size()), MainWindowMonitorIndex());
+    if (resolved == kOutputWindowed) {
+        g_consoleLog += "Output display stays windowed; it is the only monitor.\n";
+        SelectOutputWindowed();
+        return;
+    }
+    g_output.settings.windowed = false;
+    g_output.settings.displayName = g_output.monitors[index].name;
+    if (g_output.window != nullptr)
+        MoveOutputToMonitor(index);
+    else if (g_output.settings.open)
+        EnsureOutputWindow();
+    LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+}
+
+static void NoteMissingOutputMonitor() {
+    if (g_output.settings.windowed)
+        return;
+    const std::string name = g_output.settings.displayName;
+    if (OutputMonitorAfterDisconnect(name, g_output.monitors) != kOutputWindowed)
+        return;
+    // The stored pointer may already be dead. Drop it before any further monitor call.
+    g_output.monitor = nullptr;
+    g_output.settings.windowed = true;
+    if (g_output.window != nullptr)
+        MoveOutputToWindowed();
+    if (!name.empty())
+        g_consoleLog += "Output display " + name + " disconnected; output window is now windowed.\n";
+    LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+}
+
+// Work areas, in the same order as RefreshOutputMonitors. A missing work area
+// falls back to the monitor origin plus its current video mode.
+static std::vector<MonitorRect> OutputMonitorRects() {
+    std::vector<MonitorRect> rects;
+    rects.reserve(g_output.monitorPtrs.size());
+    for (GLFWmonitor* monitor : g_output.monitorPtrs) {
+        MonitorRect rect;
+        if (monitor != nullptr) {
+            glfwGetMonitorWorkarea(monitor, &rect.x, &rect.y, &rect.width, &rect.height);
+            if (rect.width <= 0 || rect.height <= 0) {
+                rect = {};
+                glfwGetMonitorPos(monitor, &rect.x, &rect.y);
+                if (const GLFWvidmode* mode = glfwGetVideoMode(monitor)) {
+                    rect.width = mode->width;
+                    rect.height = mode->height;
+                }
+            }
+        }
+        rects.push_back(rect);
+    }
+    return rects;
+}
+
+static void FullscreenOutputOnCurrentMonitor() {
+    if (g_output.window == nullptr)
+        return;
+    RefreshOutputMonitors();
+    // Already fullscreen. Escape, F9, and the close button still close; this does not undo it.
+    if (g_output.monitor != nullptr || glfwGetWindowMonitor(g_output.window) != nullptr)
+        return;
+
+    // This is an explicit menu choice. It may cover the main app's monitor;
+    // the user can right-click back to Windowed. Do not use
+    // OutputMonitorAvoidingMainPanel or SelectOutputMonitor, which refuse that.
+    if (g_output.monitors.empty() || g_output.monitorPtrs.empty()) {
+        g_consoleLog += "Output window: no display is connected; staying windowed.\n";
+        return;
+    }
+
+    int windowX = 0;
+    int windowY = 0;
+    int windowW = 0;
+    int windowH = 0;
+    glfwGetWindowPos(g_output.window, &windowX, &windowY);
+    glfwGetWindowSize(g_output.window, &windowW, &windowH);
+
+    const int saved = OutputMonitorAfterDisconnect(g_output.settings.displayName, g_output.monitors);
+    const int hit = MonitorIndexForWindow(
+        windowX, windowY, windowW, windowH, OutputMonitorRects(), kOutputWindowed);
+    const int index = ResolveExplicitFullscreenMonitor(
+        hit, saved, static_cast<int>(g_output.monitors.size()));
+    if (index == kOutputWindowed || index >= static_cast<int>(g_output.monitorPtrs.size())) {
+        g_consoleLog += "Output window: no display is connected; staying windowed.\n";
+        return;
+    }
+    g_output.settings.windowed = false;
+    g_output.settings.displayName = g_output.monitors[index].name;
+    MoveOutputToMonitor(index);
+    LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+}
+
+static void OutputMouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
+    (void)mods;
+    // Client area only. The title bar is the compositor's, and this must not touch iMouse.
+    if (action != GLFW_PRESS)
+        return;
+    if (button != GLFW_MOUSE_BUTTON_LEFT && button != GLFW_MOUSE_BUTTON_RIGHT)
+        return;
+
+    double cursorX = 0.0;
+    double cursorY = 0.0;
+    glfwGetCursorPos(window, &cursorX, &cursorY);
+    const int x = static_cast<int>(cursorX);
+    const int y = static_cast<int>(cursorY);
+
+    OutputMenuEvent event = OutputMenuEvent::LeftPress;
+    OutputMenuHit hit = OutputMenuHit::Outside;
+    if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+        g_output.menuAnchorX = x;
+        g_output.menuAnchorY = y;
+        event = OutputMenuEvent::RightPress;
+    } else if (g_output.menu.open) {
+        int winW = 0;
+        int winH = 0;
+        glfwGetWindowSize(window, &winW, &winH);
+        const OutputMenuLayout layout = PlaceOutputMenu(
+            g_output.menuAnchorX, g_output.menuAnchorY, winW, winH,
+            kOutputMenuWidth, kOutputMenuItemHeight);
+        hit = HitOutputMenu(x, y, layout);
+    }
+
+    const OutputMenuResult result = ApplyOutputMenuEvent(
+        g_output.menu, g_output.settings.windowed, event, hit);
+    g_output.menu = result.state;
+    if (result.action == OutputMenuAction::MakeFullscreen)
+        FullscreenOutputOnCurrentMonitor();
+    else if (result.action == OutputMenuAction::MakeWindowed)
+        SelectOutputWindowed();
+    ApplyOutputCursor();
+}
+
+static void OutputKeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+    (void)window;
+    (void)scancode;
+    (void)mods;
+    if (action != GLFW_PRESS)
+        return;
+    // Do not close the main window. The flag is handled on the next frame, outside this callback.
+    if (key == GLFW_KEY_ESCAPE) {
+        const OutputMenuResult result = ApplyOutputMenuEvent(
+            g_output.menu, g_output.settings.windowed, OutputMenuEvent::Escape, OutputMenuHit::Outside);
+        g_output.menu = result.state;
+        // Same hold must not close this window after dismissing the menu, and must
+        // not quit the app if focus returns to the main window while Escape is down.
+        g_output.ignoreEscapeUntilRelease = true;
+        if (result.action == OutputMenuAction::CloseWindow)
+            g_output.closeRequested = true;
+        ApplyOutputCursor();
+        return;
+    }
+    if (key == GLFW_KEY_F9) {
+        g_output.ignoreF9UntilRelease = true;
+        g_output.closeRequested = true;
+    }
+}
+
+static GLFWmonitorfun g_prevMonitorCallback = nullptr; // ImGui's GLFW backend installs one; keep it working
+
+static void OutputMonitorCallback(GLFWmonitor* monitor, int event) {
+    if (g_prevMonitorCallback != nullptr)
+        g_prevMonitorCallback(monitor, event);
+    if (event == GLFW_CONNECTED) {
+        std::string name;
+        if (monitor != nullptr) {
+            if (const char* raw = glfwGetMonitorName(monitor))
+                name = raw;
+        }
+        RefreshOutputMonitors();
+        g_consoleLog += "Output display connected";
+        if (!name.empty()) {
+            g_consoleLog += ": ";
+            g_consoleLog += name;
+        }
+        g_consoleLog += ".\n";
+        return;
+    }
+    if (event != GLFW_DISCONNECTED)
+        return;
+
+    std::string name = "display";
+    if (monitor != nullptr) {
+        if (const char* raw = glfwGetMonitorName(monitor)) {
+            if (raw[0] != '\0')
+                name = raw;
+        }
+    }
+    const bool ours = monitor != nullptr && g_output.monitor == monitor;
+    if (ours)
+        g_output.monitor = nullptr;
+    RefreshOutputMonitors();
+    if (!ours)
+        return;
+    g_output.settings.windowed = true;
+    if (g_output.window != nullptr)
+        MoveOutputToWindowed();
+    g_consoleLog += "Output display " + name + " disconnected; output window is now windowed.\n";
+    LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+}
+
+static void PollOutputWindowClose() {
+    if (g_output.window == nullptr)
+        return;
+    if (!g_output.closeRequested && !glfwWindowShouldClose(g_output.window))
+        return;
+    g_output.closeRequested = false;
+    g_output.settings.open = false;
+    DestroyOutputWindow();
+    LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+}
+
+// 5x7 glyphs, bit 4 on the left. Only the letters the two menu labels use.
+struct OutputMenuGlyph {
+    char code;
+    unsigned char rows[7];
+};
+
+static const OutputMenuGlyph kOutputMenuGlyphs[] = {
+    {' ', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+    {'B', {0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e}},
+    {'F', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10}},
+    {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a}},
+    {'c', {0x00, 0x0e, 0x11, 0x10, 0x10, 0x11, 0x0e}},
+    {'d', {0x01, 0x01, 0x0d, 0x13, 0x11, 0x11, 0x0e}},
+    {'e', {0x00, 0x0e, 0x11, 0x1f, 0x10, 0x10, 0x0e}},
+    {'i', {0x04, 0x00, 0x0c, 0x04, 0x04, 0x04, 0x0e}},
+    {'l', {0x18, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0e}},
+    {'n', {0x00, 0x16, 0x19, 0x11, 0x11, 0x11, 0x11}},
+    {'o', {0x00, 0x0e, 0x11, 0x11, 0x11, 0x11, 0x0e}},
+    {'r', {0x00, 0x16, 0x19, 0x10, 0x10, 0x10, 0x10}},
+    {'s', {0x00, 0x0f, 0x10, 0x0e, 0x01, 0x11, 0x0e}},
+    {'u', {0x00, 0x11, 0x11, 0x11, 0x11, 0x13, 0x0d}},
+    {'w', {0x00, 0x11, 0x11, 0x11, 0x15, 0x15, 0x0a}},
+};
+
+static const unsigned char* OutputMenuGlyphRows(char code) {
+    for (const OutputMenuGlyph& glyph : kOutputMenuGlyphs) {
+        if (glyph.code == code)
+            return glyph.rows;
+    }
+    return nullptr;
+}
+
+static void AppendMenuQuad(std::vector<float>& verts, int x, int y, int w, int h,
+                           float r, float g, float b,
+                           float scaleX, float scaleY, float fbW, float fbH) {
+    const float x0 = static_cast<float>(x) * scaleX;
+    const float y0 = static_cast<float>(y) * scaleY;
+    const float x1 = static_cast<float>(x + w) * scaleX;
+    const float y1 = static_cast<float>(y + h) * scaleY;
+    const float cx0 = (x0 / fbW) * 2.0f - 1.0f;
+    const float cx1 = (x1 / fbW) * 2.0f - 1.0f;
+    const float cy0 = 1.0f - (y0 / fbH) * 2.0f;
+    const float cy1 = 1.0f - (y1 / fbH) * 2.0f;
+    const float corners[6][2] = {
+        {cx0, cy0}, {cx0, cy1}, {cx1, cy1},
+        {cx0, cy0}, {cx1, cy1}, {cx1, cy0},
+    };
+    for (const float* corner : corners) {
+        verts.push_back(corner[0]);
+        verts.push_back(corner[1]);
+        verts.push_back(r);
+        verts.push_back(g);
+        verts.push_back(b);
+    }
+}
+
+static void AppendOutputMenuText(std::vector<float>& verts, int x, int y, const char* text,
+                                 float r, float g, float b,
+                                 float scaleX, float scaleY, float fbW, float fbH) {
+    if (text == nullptr)
+        return;
+    int pen = x;
+    for (const char* cursor = text; *cursor != '\0'; ++cursor) {
+        if (const unsigned char* rows = OutputMenuGlyphRows(*cursor)) {
+            for (int row = 0; row < 7; ++row) {
+                for (int col = 0; col < 5; ++col) {
+                    if ((rows[row] & (1 << (4 - col))) == 0)
+                        continue;
+                    AppendMenuQuad(verts, pen + col * kOutputMenuScale, y + row * kOutputMenuScale,
+                                   kOutputMenuScale, kOutputMenuScale,
+                                   r, g, b, scaleX, scaleY, fbW, fbH);
+                }
+            }
+        }
+        pen += kOutputMenuAdvance;
+    }
+}
+
+// Bitmap quads in the output context. The show picture is already in this window,
+// and a recording reads the main framebuffer, so the menu stays off the take.
+static void DrawOutputMenu() {
+    if (!g_output.menu.open || g_output.window == nullptr)
+        return;
+    if (g_output.menuProgram == 0 || g_output.menuVao == 0)
+        return;
+    int winW = 0;
+    int winH = 0;
+    int fbW = 0;
+    int fbH = 0;
+    glfwGetWindowSize(g_output.window, &winW, &winH);
+    glfwGetFramebufferSize(g_output.window, &fbW, &fbH);
+    if (winW <= 0 || winH <= 0 || fbW <= 0 || fbH <= 0)
+        return;
+
+    const OutputMenuLayout layout = PlaceOutputMenu(
+        g_output.menuAnchorX, g_output.menuAnchorY, winW, winH,
+        kOutputMenuWidth, kOutputMenuItemHeight);
+    double cursorX = 0.0;
+    double cursorY = 0.0;
+    glfwGetCursorPos(g_output.window, &cursorX, &cursorY);
+    const OutputMenuHit hover = HitOutputMenu(static_cast<int>(cursorX), static_cast<int>(cursorY), layout);
+
+    const float scaleX = static_cast<float>(fbW) / static_cast<float>(winW);
+    const float scaleY = static_cast<float>(fbH) / static_cast<float>(winH);
+    const float fbWf = static_cast<float>(fbW);
+    const float fbHf = static_cast<float>(fbH);
+    const float baseR = 0.10f;
+    const float baseG = 0.10f;
+    const float baseB = 0.12f;
+    const float hotR = 0.22f;
+    const float hotG = 0.30f;
+    const float hotB = 0.44f;
+    const float textR = 0.94f;
+    const float textG = 0.94f;
+    const float textB = 0.96f;
+
+    std::vector<float> verts;
+    const char* labels[2] = {"Fullscreen Borderless", "Windowed"};
+    const bool current[2] = {!g_output.settings.windowed, g_output.settings.windowed};
+    const bool hot[2] = {hover == OutputMenuHit::Fullscreen, hover == OutputMenuHit::Windowed};
+    const int textTop = (kOutputMenuItemHeight - 7 * kOutputMenuScale) / 2;
+    for (int item = 0; item < 2; ++item) {
+        const int itemY = layout.y + item * kOutputMenuItemHeight;
+        const float rowR = hot[item] ? hotR : baseR;
+        const float rowG = hot[item] ? hotG : baseG;
+        const float rowB = hot[item] ? hotB : baseB;
+        AppendMenuQuad(verts, layout.x, itemY, layout.width, kOutputMenuItemHeight,
+                       rowR, rowG, rowB, scaleX, scaleY, fbWf, fbHf);
+        if (current[item]) {
+            const int mark = 10;
+            const int markX = layout.x + (kOutputMenuGutter - mark) / 2;
+            const int markY = itemY + (kOutputMenuItemHeight - mark) / 2;
+            AppendMenuQuad(verts, markX, markY, mark, mark, textR, textG, textB,
+                           scaleX, scaleY, fbWf, fbHf);
+        }
+        AppendOutputMenuText(verts, layout.x + kOutputMenuGutter, itemY + textTop, labels[item],
+                             textR, textG, textB, scaleX, scaleY, fbWf, fbHf);
+    }
+    if (verts.empty())
+        return;
+
+    const GLboolean savedCull = glIsEnabled(GL_CULL_FACE);
+    glDisable(GL_CULL_FACE);
+    glViewport(0, 0, fbW, fbH);
+    glUseProgram(g_output.menuProgram);
+    glBindVertexArray(g_output.menuVao);
+    glBindBuffer(GL_ARRAY_BUFFER, g_output.menuVbo);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
+                 verts.data(), GL_DYNAMIC_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size() / 5));
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (savedCull == GL_TRUE)
+        glEnable(GL_CULL_FACE);
+}
+
+static void PresentOutputWindow(GLuint texture, int sourceW, int sourceH) {
+    if (g_output.window == nullptr)
+        return;
+    if (g_output.monitor == nullptr)
+        RememberWindowedRect();
+
+    // Flush in the main context so the shared texture's writes are visible, then leave
+    // that context's GL state alone. Swap interval on this window was set to 0 at creation.
+    GLFWwindow* previous = glfwGetCurrentContext();
+    glFlush();
+    glfwMakeContextCurrent(g_output.window);
+    if (glfwGetCurrentContext() != g_output.window) {
+        if (!g_output.contextErrorLogged) {
+            g_consoleLog += "Output window: could not make the output context current.\n";
+            g_output.contextErrorLogged = true;
+        }
+        glfwMakeContextCurrent(previous);
+        return;
+    }
+
+    GLint savedViewport[4] = {0, 0, 0, 0};
+    GLint savedProgram = 0;
+    GLint savedVao = 0;
+    GLint savedActive = GL_TEXTURE0;
+    GLint savedTexture = 0;
+    GLfloat savedClear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    glGetIntegerv(GL_VIEWPORT, savedViewport);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &savedProgram);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &savedVao);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &savedActive);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, savedClear);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
+    const GLboolean savedBlend = glIsEnabled(GL_BLEND);
+    const GLboolean savedDepth = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean savedScissor = glIsEnabled(GL_SCISSOR_TEST);
+
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    int outW = 0;
+    int outH = 0;
+    glfwGetFramebufferSize(g_output.window, &outW, &outH);
+    if (outW < 0)
+        outW = 0;
+    if (outH < 0)
+        outH = 0;
+    glViewport(0, 0, outW, outH);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    // sourceW/sourceH is the main framebuffer, which is the size of the composited texture.
+    if (texture != 0 && g_output.program != 0 && g_output.vao != 0 && outW > 0 && outH > 0) {
+        const ViewportFit fit = FitOutputFrame(sourceW, sourceH, outW, outH);
+        if (fit.width > 0 && fit.height > 0) {
+            glViewport(fit.x, fit.y, fit.width, fit.height);
+            glUseProgram(g_output.program);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            if (g_output.textureUniform >= 0)
+                glUniform1i(g_output.textureUniform, 0);
+            glBindVertexArray(g_output.vao);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+        }
+    }
+    checkGLError("Output window blit");
+    if (g_output.menu.open) {
+        DrawOutputMenu();
+        checkGLError("Output window menu");
+    }
+    glfwSwapBuffers(g_output.window);
+
+    glBindVertexArray(static_cast<GLuint>(savedVao));
+    glUseProgram(static_cast<GLuint>(savedProgram));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(savedTexture));
+    if (static_cast<GLenum>(savedActive) != GL_TEXTURE0)
+        glActiveTexture(static_cast<GLenum>(savedActive));
+    glClearColor(savedClear[0], savedClear[1], savedClear[2], savedClear[3]);
+    if (savedBlend == GL_TRUE)
+        glEnable(GL_BLEND);
+    else
+        glDisable(GL_BLEND);
+    if (savedDepth == GL_TRUE)
+        glEnable(GL_DEPTH_TEST);
+    else
+        glDisable(GL_DEPTH_TEST);
+    if (savedScissor == GL_TRUE)
+        glEnable(GL_SCISSOR_TEST);
+    else
+        glDisable(GL_SCISSOR_TEST);
+    glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+    glfwMakeContextCurrent(previous);
+}
+
+static void LoadAndApplyOutputWindow() {
+    const OutputSettingsLoad loaded = LoadOutputWindowSettings();
+    LogOutputSettings(loaded.error);
+    g_output.settings = loaded.settings;
+    if (!g_output.settings.open)
+        return;
+    const OutputWindowSettings before = g_output.settings;
+    EnsureOutputWindow();
+    if (g_output.settings.open != before.open
+        || g_output.settings.windowed != before.windowed
+        || g_output.settings.displayName != before.displayName) {
+        LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+    }
+}
+
 // Main Application
 int main(int argc, char** argv) {
     // Parse CLI flags early
@@ -4348,7 +5430,16 @@ int main(int argc, char** argv) {
     // static bool first_time_docking = true; // Unused variable
     static size_t last_scene_size = 0;
 
+    g_output.mainWindow = window;
+    // Before any output window exists. The program is shared; the VAO is created on open.
+    CompileOutputBlitProgram();
+    CompileOutputMenuProgram();
+    // ImGui's backend already set a monitor callback; ours chains to it and puts it back at shutdown.
+    g_prevMonitorCallback = glfwSetMonitorCallback(OutputMonitorCallback);
+    LoadAndApplyOutputWindow();
+
     while(!glfwWindowShouldClose(window)) {
+        PollOutputWindowClose();
         // --- Process Drag and Drop Queue ---
         std::vector<DroppedFile> files_to_process;
         {
@@ -4821,8 +5912,16 @@ int main(int argc, char** argv) {
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window);
+        // The output window copies the texture this frame already drew. The shader runs once.
+        PresentOutputWindow(displayTextureID, display_w, display_h);
         glfwPollEvents();
     }
+
+    glfwSetMonitorCallback(g_prevMonitorCallback);
+    g_prevMonitorCallback = nullptr;
+    LogOutputSettings(SaveOutputWindowSettings(g_output.settings));
+    DestroyOutputWindow();
+    ReleaseOutputBlitProgram();
 
     g_scene.clear();
     g_transitions.Shutdown();
@@ -4892,7 +5991,14 @@ void processInput(GLFWwindow *window, float deltaTime) {
     const bool textInput = ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput;
     // Escape still closes the window while a text field is focused.
     // During a bind it cancels the bind instead, including for the rest of that hold.
-    const bool escapeDown = glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS;
+    // Escape on the output window only closes that window. Focus then returns here
+    // while the key is still down, and that same hold must not quit the app.
+    const bool escapeOnMain = glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS;
+    const bool escapeOnOutput = g_output.window != nullptr
+        && glfwGetKey(g_output.window, GLFW_KEY_ESCAPE) == GLFW_PRESS;
+    if (g_output.ignoreEscapeUntilRelease && !escapeOnMain && !escapeOnOutput)
+        g_output.ignoreEscapeUntilRelease = false;
+    const bool escapeDown = escapeOnMain && !g_output.ignoreEscapeUntilRelease;
     if (!escapeDown)
         g_escapeConsumedByBind = false;
     else if (g_bindSession.Listening() || g_midiLearn.Listening() || g_playlistMidiLearn != PlaylistMidiListen::None) {
@@ -4970,6 +6076,19 @@ void processInput(GLFWwindow *window, float deltaTime) {
                          && !playlistBindListening
                          && !liveShaderOwnsKey(GLFW_KEY_F8)))
         TogglePlaylistSidebar();
+
+    const bool f9OnMain = glfwGetKey(window, GLFW_KEY_F9) == GLFW_PRESS;
+    const bool f9OnOutput = g_output.window != nullptr
+        && glfwGetKey(g_output.window, GLFW_KEY_F9) == GLFW_PRESS;
+    if (g_output.ignoreF9UntilRelease && !f9OnMain && !f9OnOutput)
+        g_output.ignoreF9UntilRelease = false;
+    static KeyLatch f9Latch;
+    if (f9Latch.Poll(f9OnMain,
+                     !g_output.ignoreF9UntilRelease
+                         && ShortcutAllowed(ShortcutKey::F9, textInput, false)
+                         && !playlistBindListening
+                         && !liveShaderOwnsKey(GLFW_KEY_F9)))
+        SetOutputOpen(!g_output.settings.open);
 
     static KeyLatch playlistLeftLatch;
     static KeyLatch playlistRightLatch;

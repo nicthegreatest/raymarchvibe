@@ -19,6 +19,7 @@ void TestShaderPreprocess();
 void TestTransitionCache();
 void TestFramebufferAlloc();
 void TestPerformLayout();
+void TestOutputWindow();
 void TestSliderGroups();
 void TestSliderKeybinds();
 void TestSliderGlide();
@@ -44,6 +45,7 @@ int main() {
     TestTransitionCache();
     TestFramebufferAlloc();
     TestPerformLayout();
+    TestOutputWindow();
     TestSliderGroups();
     TestSliderKeybinds();
     TestSliderGlide();
