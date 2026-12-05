@@ -1,5 +1,17 @@
 # TODO
 
+## HIGH PRIORITY — Perform UI / live control (next after the bugfix plan is finished)
+
+Approved by Nic 2026-11-28; moved here from BUGFIX_PLAN.md on 2026-11-30 (it is a feature, not a bug fix). Design detail is under "Hands-on slider control" below; mockups are in the Raymarch_Vibe chat.
+
+- Visual-first default "Perform" layout with one slim panel for the active shader; node graph demoted to an optional Graph window (F2); Instructions into a Help popup; shader details collapsed. Build in small phases, each shippable:
+  - **UI-1** Layout only: Perform panel, Graph window without the properties sidebar, same sliders relocated. Clicking a node still switches the active shader; multi-node and pins keep working.
+  - **UI-2** Grouped roomier sliders (Colour/Motion/Audio/Quality), palette swatches, scroll-wheel nudge, lock and reset.
+    - [ ] Later (low priority): the first mouse-wheel notch as the cursor enters a slider can still scroll the Perform panel as well as nudge the value (ImGui claims the wheel one frame late). Noted 2026-11-30.
+  - **UI-3** Keybinds: Bind button, two keys per slider (down/up), hold-to-ramp, Shift fine / Ctrl coarse, status strip, keyboard map overlay, clash warnings (WASD camera, F1–F4); never steal keys while typing.
+  - **UI-4** Value glide / smoothing.
+  - **UI-5** MIDI learn (new dependency, e.g. RtMidi; device picker; CC badges). Pads fire presets/moments, knobs ride amounts, faders set levels. Presets save/load can land with UI-2 or UI-5.
+
 ## Recording bugs (review 2026-10-07)
 
 Reviewed `src/VideoRecorder.cpp`, `src/VideoRecorder.h`, the menu and F1 call sites in `src/main.cpp`, the miniaudio feed in `src/AudioSystem.cpp`, and the FFmpeg 5.1.2 build. Fixed on 2026-10-07. The writeups below are the original findings. `AGENTS.md` (VideoRecorder reference) describes the recorder as it works now.
@@ -33,6 +45,20 @@ Reviewed `src/VideoRecorder.cpp`, `src/VideoRecorder.h`, the menu and F1 call si
 - [ ] **Improve Build Process:** The current build requires a full `rm -rf build && cmake .. && make` to reliably copy new shader files. Investigate modifying the `CMakeLists.txt` to create a proper dependency between the shader files and the build target to allow `make` to detect shader changes automatically.
 
 - [ ] **Implement WASD Camera Controls:** Add an alternative camera control scheme using WASD keys.
+
+- [ ] **Hands-on slider control (keyboard, scroll wheel, MIDI):** Mouse dragging only moves one slider at a time and is rough for live visuals. Added 2026-11-28.
+    - Assign keybinds to a shader's sliders from within the UI: keys to nudge up/down, toggle, or jump to a set value. Several held keys can move several sliders at once.
+    - Hold a key to ramp smoothly (rate-based, not per-press jumps), with a fine/coarse modifier (e.g. Shift = slow, Ctrl = fast).
+    - Scroll wheel over a slider adjusts it in small steps, with the same fine/coarse modifiers.
+    - Optional smoothing so a value glides to its target instead of snapping.
+    - Later: MIDI controller support (knobs/faders, "MIDI learn": wiggle a knob to bind it to a slider), so a cheap USB controller can drive many sliders at once.
+    - Note for later (Nic, 2026-11-28), which control suits which gesture in a visual set:
+
+      | Gesture | Best control | In a visual set |
+      |---|---|---|
+      | Fire a moment | Pads or buttons | Swap the clip, recall a whole look, trigger a freeze or a flash on the drop |
+      | Ride an amount | Knobs | Glitch strength, kaleidoscope, zoom, colour shift: anything you want to push and pull through a track |
+      | Set a level | Faders | A value you want to see at a glance: how much effect is in, how bright the picture is, a slow sweep across a breakdown |
 
 - [ ] **Improve Performance with Complex Shaders:** Investigate performance bottlenecks when dealing with very large or complex shaders.
 
@@ -77,6 +103,23 @@ Every shader therefore has to re-implement per-band log windows, a sensitivity c
 
 **Compatibility.** Items 1, 2 and 5 change existing `iAudioBands` values, so the in-repo shaders need retuning (as with the v2.3 contract change). Items 3, 4 and 6 are additive. Suggested order: 3 and 6 first (additive, immediate shader benefit), then 1, 2 and 5 together with a retune pass.
 
+## Textures (still planned; Phase 1 shipped, see `documentation/TEXTURES.md`)
+
+- [ ] **Cubemaps** (`samplerCube`, six-face PNG loader, no vertical flip) for metal reflections; the library's `cubemaps/` is ready.
+- [ ] **3D textures** (`sampler3D`) so `volumes/` need not be 2D atlases.
+- [ ] **sRGB upload** (`GL_SRGB8_ALPHA8` for `"colorspace":"srgb"`); today `colorspace` is ignored and shaders decode albedo themselves (`TEX_SRGB_DECODE` in `textured_starter.frag`).
+- [ ] **Named samplers and extra slots** (`label` / `slot` keys, more than four channels).
+- [ ] **Ping-pong feedback buffer** so a shader can read its own previous frame.
+- [ ] **Picker polish:** thumbnails in the Perform ▸ Inputs library list.
+
 ## Documentation / Inspiration (added 2026-10-24)
 
 - [ ] Refresh `documentation/inspiration/` with stronger, more visually striking GLSL examples (ShaderToy and similar sites) for LLMs to study and adapt. Quality bar: `inspiration/quality_ref_cathedral_v2_ornament.png` (see SHADER_TECHNIQUES.md §9.14).
+
+## Flatpak packaging (later, planned 2026-11-30)
+For now a desktop launcher (`~/.local/share/applications/raymarchvibe.desktop`, icon `~/.local/share/icons/hicolor/256x256/apps/raymarchvibe.png`) starts `build/RaymarchVibe` from the repo folder.
+- [ ] Install `flatpak-builder` (ask Nic first). Target runtime `org.freedesktop.Platform//25.08` (or newer), which is already installed.
+- [ ] FFmpeg: the CMake ExternalProject builds FFmpeg n5.1.2 + libx264 from git. In a Flatpak both need building as manifest modules (one-time, offline after fetch) or switch to the runtime's FFmpeg + codecs-extra with a `RAYMARCHVIBE_SYSTEM_FFMPEG` option.
+- [ ] Shader paths: the app loads `shaders/...` relative to the working folder. Look them up from an install data dir (`/app/share/raymarchvibe/shaders`) and keep user shaders in `~/.var/app/...` or a chosen folder.
+- [ ] Permissions: `--device=dri` (GL), `--socket=pulseaudio` (audio), `--device=all` (ALSA MIDI), `--filesystem=home` (load/save shaders and recordings), `--socket=wayland/x11`.
+- [ ] Set a GLFW Wayland app id / X11 class `dev.nic.RaymarchVibe` so the dock icon matches; ship the icon, `.desktop` and metainfo files.

@@ -1,46 +1,40 @@
-#define AA
+/* This animation is the material of my first youtube tutorial about creative 
+   coding, which is a video in which I try to introduce programmers to GLSL 
+   and to the wonderful world of shaders, while also trying to share my recent 
+   passion for this community.
+                                       Video URL: https://youtu.be/f4s1h2YETNY
+*/
 
-void mainImage( out vec4 fragColor, in vec2 fragCoord ){
+//https://iquilezles.org/articles/palettes/
+vec3 palette( float t ) {
+    vec3 a = vec3(0.5, 0.5, 0.5);
+    vec3 b = vec3(0.5, 0.5, 0.5);
+    vec3 c = vec3(1.0, 1.0, 1.0);
+    vec3 d = vec3(0.263,0.416,0.557);
 
+    return a + b*cos( 6.28318*(c*t+d) );
+}
+
+//https://www.shadertoy.com/view/mtyGWy
+void mainImage( out vec4 fragColor, in vec2 fragCoord ) {
+    vec2 uv = (fragCoord * 2.0 - iResolution.xy) / iResolution.y;
+    vec2 uv0 = uv;
+    vec3 finalColor = vec3(0.0);
     
-    float strength = 0.4;
-    float t = iTime/3.0;
-    
-    vec3 col = vec3(0);
-    vec2 fC = fragCoord;
+    for (float i = 0.0; i < 4.0; i++) {
+        uv = fract(uv * 1.5) - 0.5;
 
-    #ifdef AA
-    for(int i = -1; i <= 1; i++) {
-        for(int j = -1; j <= 1; j++) {
+        float d = length(uv) * exp(-length(uv0));
 
-            fC = fragCoord+vec2(i,j)/3.0;
-            
-            #endif
-            
-            //Normalized pixel coordinates (from 0 to 1)
-            vec2 pos = fC/iResolution.xy;
+        vec3 col = palette(length(uv0) + i*.4 + iTime*.4);
 
-            pos.y /= iResolution.x/iResolution.y;
-            pos = 4.0*(vec2(0.5) - pos);
+        d = sin(d*8. + iTime)/8.;
+        d = abs(d);
 
-            for(float k = 1.0; k < 7.0; k+=1.0){ 
-                pos.x += strength * sin(2.0*t+k*1.5 * pos.y)+t*0.5;
-                pos.y += strength * cos(2.0*t+k*1.5 * pos.x);
-            }
+        d = pow(0.01 / d, 1.2);
 
-            //Time varying pixel colour
-            col += 0.5 + 0.5*cos(iTime+pos.xyx+vec3(0,2,4));
-            
-            #ifdef AA
-        }
+        finalColor += col * d;
     }
-
-    col /= 9.0;
-    #endif
-    
-    //Gamma
-    col = pow(col, vec3(0.4545));
-    
-    //Fragment colour
-    fragColor = vec4(col,1.0);
+        
+    fragColor = vec4(finalColor, 1.0);
 }
