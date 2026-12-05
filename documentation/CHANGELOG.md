@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- The menu bar is now File, View, Recording, Audio. View holds every window (Perform, Playlist, Graph, Shader Editor, Console, Timeline, Shadertoy, FPS Meter) plus Camera Controls and Toggle All GUI; Help and Keyboard Map moved into File. F-key shortcuts are shown inside the menus and all still work.
 - File > Load Shader now switches straight to the loaded shader (with the normal blend) instead of only adding a Graph node.
 - Only the shown node, the nodes wired into it, and both sides of a running blend render each frame; idle Graph nodes no longer use GPU time.
 

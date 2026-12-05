@@ -1076,6 +1076,13 @@ void RenderMenuBar() {
                 ImGui::EndMenu();
             }
             ImGui::Separator();
+            bool helpOpen = g_performLayout.HelpVisible();
+            if (ImGui::MenuItem("Help", "F6", &helpOpen))
+                g_performLayout.SetHelpVisible(helpOpen);
+            bool keyMapOpen = g_performLayout.KeyMapVisible();
+            if (ImGui::MenuItem("Keyboard Map", "F7", &keyMapOpen))
+                g_performLayout.SetKeyMapVisible(keyMapOpen);
+            ImGui::Separator();
             if (ImGui::MenuItem("Exit")) { glfwSetWindowShouldClose(glfwGetCurrentContext(), true); }
             ImGui::EndMenu();
         }
@@ -1083,13 +1090,19 @@ void RenderMenuBar() {
             bool performOpen = g_performLayout.PerformVisible();
             if (ImGui::MenuItem("Perform", nullptr, &performOpen))
                 g_performLayout.SetPerformVisible(performOpen);
-            ImGui::MenuItem("Shader Editor", nullptr, &g_showShaderEditorWindow);
-            // ImGui::MenuItem("Effect Properties", nullptr, &g_showEffectPropertiesWindow); // Removed
-            ImGui::MenuItem("Console", nullptr, &g_showConsoleWindow);
+            bool playlistShowing = g_performLayout.PerformVisible() && g_sidebarOnPlaylistTab;
+            if (ImGui::MenuItem("Playlist", "F8", &playlistShowing))
+                TogglePlaylistSidebar();
+            bool graphOpen = g_performLayout.GraphVisible();
+            if (ImGui::MenuItem("Graph", "F2", &graphOpen))
+                g_performLayout.SetGraphVisible(graphOpen);
             ImGui::Separator();
+            ImGui::MenuItem("Shader Editor", nullptr, &g_showShaderEditorWindow);
+            ImGui::MenuItem("Console", nullptr, &g_showConsoleWindow);
             ImGui::MenuItem("Timeline", nullptr, &g_showTimelineWindow);
             ImGui::MenuItem("Shadertoy", nullptr, &g_showShadertoyWindow);
             ImGui::Separator();
+            ImGui::MenuItem("FPS Meter", "F4", &g_showFpsMeter);
             const bool cameraControlsBefore = g_cameraControlsEnabled;
             ImGui::MenuItem("Camera Controls", nullptr, &g_cameraControlsEnabled);
             if (cameraControlsBefore != g_cameraControlsEnabled)
@@ -1098,7 +1111,7 @@ void RenderMenuBar() {
             ImGui::MenuItem("Toggle All GUI", "Spacebar", &g_showGui);
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu("Recording (F1)")) {
+        if (ImGui::BeginMenu("Recording")) {
             if (RecordingFilenameInput("Filename", g_recordingName.editBuffer()))
                 noteNextTakeSettings();
             ImGui::SameLine();
@@ -1197,20 +1210,8 @@ void RenderMenuBar() {
 
             ImGui::EndMenu();
         }
-        bool graphOpen = g_performLayout.GraphVisible();
-        if (ImGui::MenuItem("Graph (F2)", "F2", &graphOpen))
-            g_performLayout.SetGraphVisible(graphOpen);
-        ImGui::MenuItem("Audio Reactivity (F3)", "F3", &g_showAudioWindow);
-        ImGui::MenuItem("FPS Meter (F4)", "F4", &g_showFpsMeter);
-        bool helpOpen = g_performLayout.HelpVisible();
-        if (ImGui::MenuItem("Help (F6)", "F6", &helpOpen))
-            g_performLayout.SetHelpVisible(helpOpen);
-        bool keyMapOpen = g_performLayout.KeyMapVisible();
-        if (ImGui::MenuItem("Keyboard Map (F7)", "F7", &keyMapOpen))
-            g_performLayout.SetKeyMapVisible(keyMapOpen);
-        bool playlistShowing = g_performLayout.PerformVisible() && g_sidebarOnPlaylistTab;
-        if (ImGui::MenuItem("Playlist (F8)", "F8", &playlistShowing))
-            TogglePlaylistSidebar();
+        // F3 still toggles this window.
+        ImGui::MenuItem("Audio", nullptr, &g_showAudioWindow);
 
         ImGui::EndMainMenuBar();
     }
