@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <vector>
+#include <unordered_map>
 #include <unordered_set>
 #include <cmath>
 #include <map>
@@ -64,8 +65,10 @@
 #include "EditorSession.h"
 #include "SceneDocument.h"
 #include "SceneMaterialize.h"
+#include "TextureCache.h"
 #include "InputOwnership.h"
 #include "PerformLayout.h"
+#include "Playlist.h"
 #include "TimelineModel.h"
 #include "Utils.h"
 #define GLM_ENABLE_EXPERIMENTAL
@@ -239,6 +242,14 @@ static int g_recordingTicks = -1;
 // keyboard map live on PerformLayout (F2, F6, and F7). Shader Editor and Console
 // start closed so the picture fills the window; both stay in the View menu.
 static PerformLayout g_performLayout;
+
+// Playlist tab, F8, and the global Next/Prev MIDI binds. The model is scene state.
+// The two flags and the learn slot are UI scratch for this frame's sidebar.
+enum class PlaylistMidiListen { None, Prev, Next };
+static PlaylistMidiListen g_playlistMidiLearn = PlaylistMidiListen::None;
+static bool g_forcePlaylistTab = false;
+static bool g_sidebarOnPlaylistTab = false;
+static PlaylistModel g_playlist;
 
 // On-screen picture after aspect-fitting, used to letterbox beside Perform and to map iMouse.
 // framebuffer is OpenGL bottom-left, in framebuffer pixels. window* is the same rect in GLFW
@@ -953,15 +964,60 @@ static std::string shaderLoadDialogStartPath() {
     return ".";
 }
 
+static void OpenShaderFileDialog(const char* dialogKey, const char* title) {
+    IGFD::FileDialogConfig config;
+    config.path = shaderLoadDialogStartPath();
+    config.countSelectionMax = 1;
+    ImGuiFileDialog::Instance()->OpenDialog(dialogKey, title, ".frag,.fs,.glsl,.*", config);
+}
+
+static bool ShaderCompileFailed(const ShaderEffect& effect) {
+    const std::string& log = effect.GetCompileErrorLog();
+    return !log.empty()
+        && log.find("Successfully") == std::string::npos
+        && log.find("applied successfully") == std::string::npos;
+}
+
+// Adds a compiled shader node and leaves the current selection alone.
+// On failure the node is not added and the console explains why.
+static ShaderEffect* AddShaderNodeFromFile(const std::string& filePathName) {
+    const std::string justFileName = std::filesystem::path(filePathName).filename().string();
+    auto newEffect = std::make_unique<ShaderEffect>(filePathName, SCR_WIDTH, SCR_HEIGHT);
+    newEffect->name = justFileName.empty() ? "Untitled Shader" : justFileName;
+    newEffect->Load();
+    if (ShaderCompileFailed(*newEffect)) {
+        g_consoleLog = "Error loading shader " + justFileName + " into new effect. Log: " + newEffect->GetCompileErrorLog();
+        return nullptr;
+    }
+    ShaderEffect* added = newEffect.get();
+    const int addedId = added->id;
+    g_scene.push_back(std::move(newEffect));
+    g_editorSession.NoteAddedNode(addedId);
+    return added;
+}
+
+// F8 and Playlist (F8). Hidden sidebar opens on the Playlist tab. Already there, it hides.
+// Visible on Perform, it switches to Playlist. View → Perform still restores the last tab.
+static void TogglePlaylistSidebar() {
+    if (!g_performLayout.PerformVisible()) {
+        g_performLayout.SetPerformVisible(true);
+        g_forcePlaylistTab = true;
+        g_sidebarOnPlaylistTab = true;
+        return;
+    }
+    if (g_sidebarOnPlaylistTab) {
+        g_performLayout.SetPerformVisible(false);
+        return;
+    }
+    g_forcePlaylistTab = true;
+    g_sidebarOnPlaylistTab = true;
+}
+
 void RenderMenuBar() {
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
-            if (ImGui::MenuItem("Load Shader...")) {
-                IGFD::FileDialogConfig config;
-                config.path = shaderLoadDialogStartPath();
-                config.countSelectionMax = 1;
-                ImGuiFileDialog::Instance()->OpenDialog("LoadShaderDlgKey", "Choose Shader File", ".frag,.fs,.glsl,.*", config);
-            }
+            if (ImGui::MenuItem("Load Shader..."))
+                OpenShaderFileDialog("LoadShaderDlgKey", "Choose Shader File");
             {
                 // Shadertoy Mode for the shader shown in the Perform panel (moved out of the panel).
                 auto* stNode = dynamic_cast<ShaderEffect*>(FindEffectById(g_performLayout.ActiveNodeId()));
@@ -1152,6 +1208,9 @@ void RenderMenuBar() {
         bool keyMapOpen = g_performLayout.KeyMapVisible();
         if (ImGui::MenuItem("Keyboard Map (F7)", "F7", &keyMapOpen))
             g_performLayout.SetKeyMapVisible(keyMapOpen);
+        bool playlistShowing = g_performLayout.PerformVisible() && g_sidebarOnPlaylistTab;
+        if (ImGui::MenuItem("Playlist (F8)", "F8", &playlistShowing))
+            TogglePlaylistSidebar();
 
         ImGui::EndMainMenuBar();
     }
@@ -1193,26 +1252,30 @@ void RenderMenuBar() {
     ImGui::SetNextWindowSize(ImVec2(600, 400), ImGuiCond_FirstUseEver);
     if (ImGuiFileDialog::Instance()->Display("LoadShaderDlgKey")) {
         if (ImGuiFileDialog::Instance()->IsOk()) {
-            std::string filePathName = ImGuiFileDialog::Instance()->GetFilePathName();
+            const std::string filePathName = ImGuiFileDialog::Instance()->GetFilePathName();
             rememberShaderLoadDirectory(filePathName);
-            std::string justFileName = std::filesystem::path(filePathName).filename().string();
-
-            auto newEffect = std::make_unique<ShaderEffect>(filePathName, SCR_WIDTH, SCR_HEIGHT);
-            newEffect->name = justFileName.empty() ? "Untitled Shader" : justFileName;
-            newEffect->Load();
-            if (!newEffect->GetCompileErrorLog().empty() && newEffect->GetCompileErrorLog().find("Successfully") == std::string::npos && newEffect->GetCompileErrorLog().find("applied successfully") == std::string::npos) {
-                g_consoleLog = "Error loading shader " + justFileName + " into new effect. Log: " + newEffect->GetCompileErrorLog();
-            } else {
-                // File > Load Shader adds the node and switches to it straight away (Nic, 2026-11-30),
-                // using the normal transition. Graph selection is cleared so it cannot pull the old node back.
-                const int addedId = newEffect->id;
-                Effect* added = newEffect.get();
-                g_scene.push_back(std::move(newEffect));
-                g_editorSession.NoteAddedNode(addedId);
+            const std::string justFileName = std::filesystem::path(filePathName).filename().string();
+            // File > Load Shader adds the node and switches to it straight away (Nic, 2026-11-30),
+            // using the normal transition. Graph selection is cleared so it cannot pull the old node back.
+            if (ShaderEffect* added = AddShaderNodeFromFile(filePathName)) {
                 ImNodes::ClearNodeSelection();
                 SwitchPresentedEffect(added, true, false);
-                g_performLayout.AssignActiveNode(addedId);
+                g_performLayout.AssignActiveNode(added->id);
                 g_consoleLog = "Loaded shader '" + justFileName + "' and switched to it.";
+            }
+        } else {
+            rememberShaderLoadDirectory(ImGuiFileDialog::Instance()->GetCurrentPath());
+        }
+        ImGuiFileDialog::Instance()->Close();
+    }
+
+    if (ImGuiFileDialog::Instance()->Display("PlaylistAddShaderDlgKey")) {
+        if (ImGuiFileDialog::Instance()->IsOk()) {
+            const std::string filePathName = ImGuiFileDialog::Instance()->GetFilePathName();
+            rememberShaderLoadDirectory(filePathName);
+            if (ShaderEffect* added = AddShaderNodeFromFile(filePathName)) {
+                g_playlist.Append(added->id);
+                g_consoleLog = "Added '" + added->name + "' to the playlist.";
             }
         } else {
             rememberShaderLoadDirectory(ImGuiFileDialog::Instance()->GetCurrentPath());
@@ -1439,6 +1502,7 @@ static std::string EditorTextForShader(const ShaderEffect& shader) {
 static void SwitchPresentedEffect(Effect* target, bool withTransition, bool forceCut) {
     if (!target)
         return;
+    bool playedTransition = false;
     if (withTransition) {
         bool outputBefore = false;
         PresentedEffect(&outputBefore);
@@ -1446,11 +1510,17 @@ static void SwitchPresentedEffect(Effect* target, bool withTransition, bool forc
         g_selectedEffect = target;
         bool outputAfter = false;
         PresentedEffect(&outputAfter);
-        if (!outputBefore && !outputAfter)
+        if (!outputBefore && !outputAfter) {
             g_transitions.OnPresentedChanged(outgoing, target, forceCut);
+            playedTransition = true;
+        }
     } else {
         g_selectedEffect = target;
     }
+    // A playlist one-shot must not leak onto a later click when this switch
+    // did not start a blend (output node, or withTransition false).
+    if (!playedTransition)
+        g_transitions.ClearNextOverride();
     if (auto* se = dynamic_cast<ShaderEffect*>(g_selectedEffect)) {
         const std::string shown = EditorTextForShader(*se);
         g_editor.SetText(shown);
@@ -1461,6 +1531,68 @@ static void SwitchPresentedEffect(Effect* target, bool withTransition, bool forc
             g_editor.SetErrorMarkers(ParseGlslErrorLog(compileLog));
         }
     }
+}
+
+static int PlaylistLiveIndex() {
+    Effect* shown = PresentedEffect(nullptr);
+    if (shown == nullptr)
+        return -1;
+    return g_playlist.IndexOf(shown->id);
+}
+
+static TransitionSettings PlaylistWrapSettings() {
+    if (g_playlist.wrapTransition.has_value())
+        return *g_playlist.wrapTransition;
+    return g_playlist.defaultTransition;
+}
+
+// fromClick uses the pill above that row. A step uses the gap being crossed,
+// and a looping step off either end uses the wrap pill (two entries share indices).
+static void PlaylistGoTo(int targetIndex, bool fromClick, int direction) {
+    if (targetIndex < 0 || targetIndex >= g_playlist.Size())
+        return;
+    Effect* target = FindEffectById(g_playlist.entries[static_cast<size_t>(targetIndex)].effectId);
+    if (target == nullptr)
+        return;
+    const int live = PlaylistLiveIndex();
+    TransitionSettings settings = g_playlist.defaultTransition;
+    if (fromClick) {
+        if (targetIndex > 0)
+            settings = g_playlist.TransitionFor(targetIndex - 1, targetIndex);
+        else
+            settings = g_playlist.TransitionFor(-1, 0);
+    } else if (PlaylistModel::StepIsWrap(live, targetIndex, g_playlist.Size(), g_playlist.loop, direction)) {
+        settings = PlaylistWrapSettings();
+    } else {
+        settings = g_playlist.TransitionFor(live, targetIndex);
+    }
+    if (target == g_selectedEffect)
+        return;
+    g_transitions.SetNextOverride(settings);
+    ImNodes::ClearNodeSelection();
+    SwitchPresentedEffect(target, true, false);
+    g_performLayout.AssignActiveNode(target->id);
+}
+
+static void PlaylistStep(int direction) {
+    if (g_playlist.Empty() || direction == 0)
+        return;
+    const int live = PlaylistLiveIndex();
+    const int target = direction > 0
+        ? PlaylistModel::NextIndex(live, g_playlist.Size(), g_playlist.loop)
+        : PlaylistModel::PrevIndex(live, g_playlist.Size(), g_playlist.loop);
+    if (target < 0)
+        return;
+    PlaylistGoTo(target, false, direction);
+}
+
+static void PrunePlaylist() {
+    std::unordered_set<int> validIds;
+    for (const auto& effect : g_scene) {
+        if (effect)
+            validIds.insert(effect->id);
+    }
+    g_playlist.Prune(validIds);
 }
 
 void RenderTimelineWindow() {
@@ -1895,7 +2027,10 @@ void DrainMidiInput() {
         g_performKeyStatus = "MIDI port closed: " + closed;
     }
     const std::vector<MidiEvent> events = g_midiInput.Drain();
+    int playlistLearnSkip = -1;
     if (g_midiLearn.Listening()) {
+        // A slider learn owns the next message. Drop a playlist listen rather than steal it.
+        g_playlistMidiLearn = PlaylistMidiListen::None;
         ShaderEffect* listen = dynamic_cast<ShaderEffect*>(FindEffectById(g_midiLearn.NodeId()));
         if (listen == nullptr)
             g_performKeyStatus = g_midiLearn.Cancel();
@@ -1910,14 +2045,44 @@ void DrainMidiInput() {
                     g_performKeyStatus = offer.status;
             }
         }
+    } else if (g_playlistMidiLearn != PlaylistMidiListen::None) {
+        for (size_t index = 0; index < events.size(); ++index) {
+            const MidiEvent& event = events[index];
+            const bool noteOn = event.kind == MidiEventKind::NoteOn && event.value > 0;
+            if (event.kind != MidiEventKind::Cc && !noteOn)
+                continue;
+            PlaylistMidiBind& bind = g_playlistMidiLearn == PlaylistMidiListen::Next
+                ? g_playlist.midiNext
+                : g_playlist.midiPrev;
+            PlaylistBindAssign(bind, event);
+            const char* which = g_playlistMidiLearn == PlaylistMidiListen::Next ? "Next" : "Prev";
+            g_performKeyStatus = std::string(which) + " bound to MIDI " + PlaylistBindBadge(bind);
+            g_playlistMidiLearn = PlaylistMidiListen::None;
+            playlistLearnSkip = static_cast<int>(index);
+            break;
+        }
     }
     if (events.empty())
         return;
     ShaderEffect* active = dynamic_cast<ShaderEffect*>(FindEffectById(g_performLayout.ActiveNodeId()));
-    if (active == nullptr)
-        return;
-    for (const MidiEvent& event : events)
-        active->ApplyMidiEvent(event, g_performKeyStatus);
+    const bool sliderLearning = g_midiLearn.Listening();
+    for (size_t index = 0; index < events.size(); ++index) {
+        if (playlistLearnSkip >= 0 && static_cast<int>(index) == playlistLearnSkip)
+            continue;
+        const MidiEvent& event = events[index];
+        // A playlist bind consumes the message so it does not also move a slider.
+        // Slider learn still applies the event, matching the previous path.
+        if (!sliderLearning
+            && (PlaylistBindConsumes(g_playlist.midiNext, event) || PlaylistBindConsumes(g_playlist.midiPrev, event))) {
+            if (PlaylistBindTriggers(g_playlist.midiNext, event))
+                PlaylistStep(1);
+            if (PlaylistBindTriggers(g_playlist.midiPrev, event))
+                PlaylistStep(-1);
+            continue;
+        }
+        if (active != nullptr)
+            active->ApplyMidiEvent(event, g_performKeyStatus);
+    }
 #endif
 }
 
@@ -1972,6 +2137,415 @@ static void ApplyDisplayViewport(int display_w, int display_h) {
         glViewport(0, 0, display_w, display_h);
 }
 
+static std::string EllipsizeToWidth(const std::string& text, float maxWidth) {
+    if (text.empty())
+        return text;
+    if (maxWidth < 1.0f)
+        return "...";
+    if (ImGui::CalcTextSize(text.c_str()).x <= maxWidth)
+        return text;
+    const char* dots = "...";
+    const float dotsWidth = ImGui::CalcTextSize(dots).x;
+    if (dotsWidth >= maxWidth)
+        return dots;
+    std::string kept;
+    kept.reserve(text.size());
+    for (char character : text) {
+        kept.push_back(character);
+        if (ImGui::CalcTextSize(kept.c_str()).x + dotsWidth > maxWidth) {
+            kept.pop_back();
+            break;
+        }
+    }
+    return kept + dots;
+}
+
+static std::string FormatTransitionSeconds(float duration) {
+    std::ostringstream stream;
+    stream << std::fixed << std::setprecision(2) << duration;
+    std::string text = stream.str();
+    while (!text.empty() && text.back() == '0')
+        text.pop_back();
+    if (!text.empty() && text.back() == '.')
+        text.pop_back();
+    if (text.empty())
+        text = "0";
+    return text;
+}
+
+static std::string PlaylistPillLabel(const TransitionSettings& settings, bool custom, bool wrap) {
+    std::string label = TransitionRenderer::LabelFor(settings.type);
+    label += " ";
+    label += FormatTransitionSeconds(settings.duration);
+    label += "s";
+    if (wrap)
+        label += ", back to 1";
+    if (custom)
+        label += "  custom";
+    return label;
+}
+
+static bool PlaylistTypeCombo(const char* id, std::string& type) {
+    const std::vector<std::string> offered = g_transitions.OfferedTypes();
+    std::vector<std::string> shown = offered;
+    bool found = false;
+    for (const std::string& item : shown) {
+        if (item == type)
+            found = true;
+    }
+    if (!found) {
+        if (type.empty())
+            type = "cut";
+        shown.insert(shown.begin(), type);
+    }
+    bool changed = false;
+    ImGui::PushID(id);
+    const std::string preview = TransitionRenderer::LabelFor(type);
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo("##type", preview.c_str())) {
+        for (int index = 0; index < static_cast<int>(shown.size()); ++index) {
+            ImGui::PushID(index);
+            const std::string& item = shown[static_cast<size_t>(index)];
+            const std::string label = TransitionRenderer::LabelFor(item);
+            if (ImGui::Selectable(label.c_str(), item == type)) {
+                type = item;
+                changed = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+static void EditPlaylistTransition(const char* popupId, const std::string& title,
+                                   std::optional<TransitionSettings>& slot, const TransitionSettings& fallback) {
+    if (!ImGui::BeginPopup(popupId))
+        return;
+    ImGui::TextUnformatted(title.c_str());
+    TransitionSettings editing = slot.has_value() ? *slot : fallback;
+    bool changed = false;
+    if (PlaylistTypeCombo("pill", editing.type))
+        changed = true;
+    if (ImGui::Button("0.5")) {
+        editing.duration = 0.5f;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("1")) {
+        editing.duration = 1.0f;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("2")) {
+        editing.duration = 2.0f;
+        changed = true;
+    }
+    if (ImGui::SliderFloat("##dur", &editing.duration, 0.1f, 5.0f, "%.2f s"))
+        changed = true;
+    editing.duration = ClampTransitionDuration(editing.duration);
+    if (changed)
+        slot = editing;
+    if (ImGui::Button("Reset to default"))
+        slot.reset();
+    ImGui::EndPopup();
+}
+
+static void DrawTransitionPill(const char* popupId, const std::string& title,
+                               std::optional<TransitionSettings>& slot, const TransitionSettings& fallback, bool wrap) {
+    const bool custom = slot.has_value();
+    const TransitionSettings shown = custom ? *slot : fallback;
+    const std::string label = PlaylistPillLabel(shown, custom, wrap);
+    const ImVec4 button = custom ? ImVec4(0.72f, 0.40f, 0.08f, 1.0f) : ImVec4(0.28f, 0.28f, 0.30f, 1.0f);
+    const ImVec4 hovered = custom ? ImVec4(0.82f, 0.48f, 0.12f, 1.0f) : ImVec4(0.36f, 0.36f, 0.40f, 1.0f);
+    const ImVec4 active = custom ? ImVec4(0.62f, 0.32f, 0.05f, 1.0f) : ImVec4(0.22f, 0.22f, 0.24f, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, button);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hovered);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, active);
+    if (ImGui::Button(label.c_str(), ImVec2(-1.0f, 0.0f)))
+        ImGui::OpenPopup(popupId);
+    ImGui::PopStyleColor(3);
+    EditPlaylistTransition(popupId, title, slot, fallback);
+}
+
+static void BeginPlaylistMidiLearn(PlaylistMidiListen slot) {
+#ifndef RAYMARCHVIBE_HAS_MIDI
+    (void)slot;
+    g_playlistMidiLearn = PlaylistMidiListen::None;
+    g_performKeyStatus = "MIDI unavailable";
+#else
+    if (g_playlistMidiLearn == slot) {
+        g_playlistMidiLearn = PlaylistMidiListen::None;
+        g_performKeyStatus = "MIDI learn cancelled";
+        return;
+    }
+    if (g_midiLearn.Listening())
+        g_performKeyStatus = g_midiLearn.Cancel();
+    if (g_bindSession.Listening())
+        g_performKeyStatus = g_bindSession.Cancel();
+    g_playlistMidiLearn = slot;
+    g_performKeyStatus = slot == PlaylistMidiListen::Next
+        ? "Learning MIDI for Next. Move a control or play a note. Esc cancels."
+        : "Learning MIDI for Prev. Move a control or play a note. Esc cancels.";
+#endif
+}
+
+static void ClearPlaylistMidiBind(PlaylistMidiListen slot, PlaylistMidiBind& bind) {
+    PlaylistBindClear(bind);
+    if (g_playlistMidiLearn == slot)
+        g_playlistMidiLearn = PlaylistMidiListen::None;
+}
+
+static void DrawPlaylistMidiControl(PlaylistMidiListen slot, PlaylistMidiBind& bind) {
+    ImGui::PushID(slot == PlaylistMidiListen::Next ? "midi-next" : "midi-prev");
+    const bool listening = g_playlistMidiLearn == slot;
+    if (ImGui::SmallButton(listening ? "..." : "M"))
+        BeginPlaylistMidiLearn(slot);
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+        ClearPlaylistMidiBind(slot, bind);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Learn MIDI for this step. Esc cancels. Right-click to unbind.");
+    const std::string badge = PlaylistBindBadge(bind);
+    if (!badge.empty()) {
+        ImGui::SameLine();
+        ImGui::SmallButton(badge.c_str());
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            ClearPlaylistMidiBind(slot, bind);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Right-click to unbind.");
+    }
+    ImGui::PopID();
+}
+
+static void AcceptPlaylistDrop(int index, int& reorderFrom, int& reorderTo) {
+    if (!ImGui::BeginDragDropTarget())
+        return;
+    if (const ImGuiPayload* dropped = ImGui::AcceptDragDropPayload("RV_PLAYLIST")) {
+        if (dropped->Data != nullptr && dropped->DataSize == static_cast<int>(sizeof(int))) {
+            reorderFrom = *static_cast<const int*>(dropped->Data);
+            reorderTo = index;
+        }
+    }
+    ImGui::EndDragDropTarget();
+}
+
+static void RenderPlaylistTab() {
+    const int count = g_playlist.Size();
+    if (count == 1)
+        ImGui::TextUnformatted("Playlist (1 shader)");
+    else
+        ImGui::Text("Playlist (%d shaders)", count);
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.7f, 0.2f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.3f, 0.8f, 0.3f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
+    if (ImGui::Button("+ Add Shader"))
+        OpenShaderFileDialog("PlaylistAddShaderDlgKey", "Choose Shader File");
+    ImGui::PopStyleColor(4);
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Default");
+    ImGui::SameLine();
+    PlaylistTypeCombo("default", g_playlist.defaultTransition.type);
+    if (ImGui::Button("0.5"))
+        g_playlist.defaultTransition.duration = 0.5f;
+    ImGui::SameLine();
+    if (ImGui::Button("1"))
+        g_playlist.defaultTransition.duration = 1.0f;
+    ImGui::SameLine();
+    if (ImGui::Button("2"))
+        g_playlist.defaultTransition.duration = 2.0f;
+    ImGui::SameLine();
+    const std::string defaultDur = FormatTransitionSeconds(g_playlist.defaultTransition.duration) + "s";
+    ImGui::TextUnformatted(defaultDur.c_str());
+    g_playlist.defaultTransition.duration = ClampTransitionDuration(g_playlist.defaultTransition.duration);
+    ImGui::TextDisabled("Next: -> / PgDn   Prev: <- / PgUp");
+
+    const float line = ImGui::GetFrameHeightWithSpacing();
+    // Two control lines, plus slack so a MIDI badge can wrap inside the 320px panel.
+    float footer = line * 3.0f;
+    if (g_transitions.IsActive())
+        footer += line * 2.0f;
+    ImGui::BeginChild("##playlistrows", ImVec2(0.0f, -footer), false);
+
+    const int live = PlaylistLiveIndex();
+    const int nextIndex = PlaylistModel::NextIndex(live, count, g_playlist.loop);
+    int reorderFrom = -1;
+    int reorderTo = -1;
+    int removeIndex = -1;
+    int activateIndex = -1;
+
+    if (count == 0)
+        ImGui::TextDisabled("No shaders in the playlist.");
+
+    for (int index = 0; index < count; ++index) {
+        PlaylistEntry& entry = g_playlist.entries[static_cast<size_t>(index)];
+        Effect* effect = FindEffectById(entry.effectId);
+        if (effect == nullptr)
+            continue;
+        if (index > 0) {
+            ImGui::PushID(index);
+            const std::string title = "Transition into " + effect->name;
+            DrawTransitionPill("##pill", title, entry.transition, g_playlist.defaultTransition, false);
+            ImGui::PopID();
+        }
+
+        ImGui::PushID(index + 1000);
+        const bool dim = live >= 0 && index < live;
+        if (dim)
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.45f);
+
+        const float avail = ImGui::GetContentRegionAvail().x;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float gripW = 22.0f;
+        const float removeW = 22.0f;
+        const float badgeW = 78.0f;
+        const float flex = ImMax(48.0f, avail - gripW - removeW - badgeW - spacing * 5.0f - 28.0f);
+        const float nameW = flex * 0.55f;
+        const float fileW = ImMax(8.0f, flex - nameW);
+
+        if (ImGui::Button("##grip", ImVec2(gripW, 0.0f))) {
+        }
+        {
+            const ImVec2 min = ImGui::GetItemRectMin();
+            const ImVec2 max = ImGui::GetItemRectMax();
+            const float midY = (min.y + max.y) * 0.5f;
+            const float left = min.x + 4.0f;
+            const float right = max.x - 4.0f;
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            const ImU32 gripColor = ImGui::GetColorU32(ImGuiCol_Text);
+            drawList->AddLine(ImVec2(left, midY - 4.0f), ImVec2(right, midY - 4.0f), gripColor);
+            drawList->AddLine(ImVec2(left, midY), ImVec2(right, midY), gripColor);
+            drawList->AddLine(ImVec2(left, midY + 4.0f), ImVec2(right, midY + 4.0f), gripColor);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Drag to reorder");
+        if (ImGui::BeginDragDropSource()) {
+            ImGui::SetDragDropPayload("RV_PLAYLIST", &index, sizeof(index));
+            ImGui::Text("Move %d", index + 1);
+            ImGui::EndDragDropSource();
+        }
+        AcceptPlaylistDrop(index, reorderFrom, reorderTo);
+
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%d", index + 1);
+        ImGui::SameLine();
+
+        const std::string name = effect->name.empty() ? std::string("Shader") : effect->name;
+        const std::string nameShown = EllipsizeToWidth(name, nameW);
+        if (ImGui::Selectable((nameShown + "##name").c_str(), false, 0, ImVec2(nameW, 0.0f)))
+            activateIndex = index;
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::EndTooltip();
+        }
+        AcceptPlaylistDrop(index, reorderFrom, reorderTo);
+
+        ImGui::SameLine();
+        std::string fileName;
+        if (auto* shader = dynamic_cast<ShaderEffect*>(effect))
+            fileName = std::filesystem::path(shader->GetSourceFilePath()).filename().string();
+        const std::string fileShown = EllipsizeToWidth(fileName, fileW);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(fileShown.empty() ? "" : fileShown.c_str());
+        if (!fileName.empty() && ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted(fileName.c_str());
+            ImGui::EndTooltip();
+        }
+
+        ImGui::SameLine();
+        if (index == live) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.35f, 0.90f, 0.40f, 1.0f));
+            ImGui::TextUnformatted("LIVE");
+            ImGui::PopStyleColor();
+        }
+        if (nextIndex == index) {
+            if (index == live)
+                ImGui::SameLine();
+            ImGui::TextUnformatted("NEXT");
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x"))
+            removeIndex = index;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Remove from playlist (node stays in graph)");
+
+        if (dim)
+            ImGui::PopStyleVar();
+        ImGui::PopID();
+    }
+
+    if (g_playlist.loop && count > 0) {
+        Effect* first = FindEffectById(g_playlist.entries[0].effectId);
+        const std::string firstName = first != nullptr && !first->name.empty() ? first->name : "1";
+        ImGui::PushID("wrap");
+        DrawTransitionPill("##pill", "Transition into " + firstName, g_playlist.wrapTransition, g_playlist.defaultTransition, true);
+        ImGui::PopID();
+    }
+
+    ImGui::EndChild();
+
+    if (removeIndex >= 0)
+        g_playlist.Remove(removeIndex);
+    else if (reorderFrom >= 0)
+        g_playlist.Reorder(reorderFrom, reorderTo);
+    if (activateIndex >= 0 && activateIndex != removeIndex)
+        PlaylistGoTo(activateIndex, true, 0);
+
+    const int sizeNow = g_playlist.Size();
+    const int liveNow = PlaylistLiveIndex();
+    const bool empty = sizeNow <= 0;
+    const bool prevOff = empty || PlaylistModel::PrevIndex(liveNow, sizeNow, g_playlist.loop) < 0;
+    const bool nextOff = empty || PlaylistModel::NextIndex(liveNow, sizeNow, g_playlist.loop) < 0;
+
+    if (prevOff)
+        ImGui::BeginDisabled();
+    if (ImGui::Button("<< Prev"))
+        PlaylistStep(-1);
+    const bool prevTip = prevOff && !empty && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    if (prevOff)
+        ImGui::EndDisabled();
+    if (prevTip)
+        ImGui::SetTooltip("End of playlist");
+    ImGui::SameLine();
+    DrawPlaylistMidiControl(PlaylistMidiListen::Prev, g_playlist.midiPrev);
+
+    if (nextOff)
+        ImGui::BeginDisabled();
+    if (ImGui::Button("Next >>"))
+        PlaylistStep(1);
+    const bool nextTip = nextOff && !empty && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    if (nextOff)
+        ImGui::EndDisabled();
+    if (nextTip)
+        ImGui::SetTooltip("End of playlist");
+    ImGui::SameLine();
+    DrawPlaylistMidiControl(PlaylistMidiListen::Next, g_playlist.midiNext);
+    ImGui::SameLine();
+    ImGui::Checkbox("Loop", &g_playlist.loop);
+
+    if (g_transitions.IsActive()) {
+        const char* fromName = "previous";
+        if (Effect* source = g_transitions.Source()) {
+            if (!source->name.empty())
+                fromName = source->name.c_str();
+        }
+        const char* toName = "next";
+        if (Effect* target = g_transitions.Target()) {
+            if (!target->name.empty())
+                toName = target->name.c_str();
+        }
+        const std::string blend = std::string("Blending ") + fromName + " -> " + toName;
+        ImGui::TextUnformatted(blend.c_str());
+        ImGui::ProgressBar(g_transitions.Progress(), ImVec2(-1.0f, 0.0f));
+    }
+}
+
 void RenderPerformPanel() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float width = PerformPanelWidth(viewport->WorkSize.x);
@@ -1987,6 +2561,12 @@ void RenderPerformPanel() {
         ImGui::PopStyleVar();
         return;
     }
+
+    const bool forcingPlaylist = g_forcePlaylistTab;
+    if (ImGui::BeginTabBar("##sidebartabs")) {
+        if (ImGui::BeginTabItem("Perform")) {
+            if (!forcingPlaylist)
+                g_sidebarOnPlaylistTab = false;
 
     const float footer = ImGui::GetFrameHeightWithSpacing();
     ImGui::BeginChild("##performbody", ImVec2(0.0f, -footer), false);
@@ -2052,6 +2632,18 @@ void RenderPerformPanel() {
     const char* statusLine = g_performKeyStatus.empty() ? " " : g_performKeyStatus.c_str();
     ImGui::TextUnformatted(statusLine);
 
+            ImGui::EndTabItem();
+        }
+        const ImGuiTabItemFlags playlistFlags = forcingPlaylist ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem("Playlist", nullptr, playlistFlags)) {
+            g_sidebarOnPlaylistTab = true;
+            RenderPlaylistTab();
+            ImGui::EndTabItem();
+        }
+        g_forcePlaylistTab = false;
+        ImGui::EndTabBar();
+    }
+
     ImGui::End();
     ImGui::PopStyleVar();
 }
@@ -2076,6 +2668,8 @@ void RenderHelpWindow() {
     ImGui::BulletText("F5: Refresh the shader, when the Shader Editor is focused");
     ImGui::BulletText("F6: Show or hide this Help");
     ImGui::BulletText("F7: Show or hide the keyboard map for the active shader, including MIDI bindings");
+    ImGui::BulletText("F8: Playlist");
+    ImGui::BulletText("Playlist next: Right arrow or Page Down. Previous: Left arrow or Page Up. A slider bind on the live shader wins for those keys and for F8. M beside Next and Prev learns a global MIDI note or CC");
     ImGui::BulletText("Space: Show or hide the interface");
     ImGui::BulletText("Shift+click a node: Cut (instant switch)");
     ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse), right-click resets, L locks");
@@ -3710,6 +4304,10 @@ int main(int argc, char** argv) {
     ShaderEffect::SetShaderPinUnlink([](int nodeId, int pin) {
         ApplyUnlink(UnlinkKind::Pin, g_scene, nodeId, pin);
     });
+    SetTextureWarningLog([](const std::string& line) {
+        g_consoleLog += line;
+        g_consoleLog += "\n";
+    });
 
     // Load all effects in the scene (just the default for now)
     for (const auto& effect_ptr : g_scene) {
@@ -3805,6 +4403,7 @@ int main(int argc, char** argv) {
             }
             g_nodes_to_delete.clear();
         }
+        PrunePlaylist();
 
         float currentFrameTime = (float)glfwGetTime();
         deltaTime = currentFrameTime - lastFrameTime;
@@ -4118,7 +4717,12 @@ int main(int argc, char** argv) {
             if (g_showTimelineWindow) RenderTimelineWindow();
             if (g_performLayout.GraphVisible()) RenderGraphWindow();
             // After the graph and the timeline, so a click updates these sliders on the same frame.
-            if (g_performLayout.PerformVisible()) RenderPerformPanel();
+            static bool performWasVisible = true;
+            const bool performVisible = g_performLayout.PerformVisible();
+            if (performVisible && !performWasVisible && g_sidebarOnPlaylistTab)
+                g_forcePlaylistTab = true;
+            performWasVisible = performVisible;
+            if (performVisible) RenderPerformPanel();
             if (g_showAudioWindow) RenderAudioReactivityWindow();
             if (g_showShadertoyWindow) RenderShadertoyWindow();
             if (g_showFpsMeter) RenderFpsMeter();
@@ -4290,14 +4894,27 @@ void processInput(GLFWwindow *window, float deltaTime) {
     const bool escapeDown = glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS;
     if (!escapeDown)
         g_escapeConsumedByBind = false;
-    else if (g_bindSession.Listening() || g_midiLearn.Listening()) {
-        if (g_bindSession.Listening())
+    else if (g_bindSession.Listening() || g_midiLearn.Listening() || g_playlistMidiLearn != PlaylistMidiListen::None) {
+        const bool keyListen = g_bindSession.Listening();
+        const bool midiListen = g_midiLearn.Listening();
+        const bool playlistListen = g_playlistMidiLearn != PlaylistMidiListen::None;
+        if (keyListen)
             g_performKeyStatus = g_bindSession.Cancel();
-        if (g_midiLearn.Listening())
+        if (midiListen)
             g_performKeyStatus = g_midiLearn.Cancel();
+        if (playlistListen) {
+            g_playlistMidiLearn = PlaylistMidiListen::None;
+            if (!keyListen && !midiListen)
+                g_performKeyStatus = "MIDI learn cancelled";
+        }
         g_escapeConsumedByBind = true;
     } else if (!g_escapeConsumedByBind)
         glfwSetWindowShouldClose(window, true);
+
+    if (g_bindSession.Listening() || g_midiLearn.Listening())
+        g_playlistMidiLearn = PlaylistMidiListen::None;
+    const bool playlistBindListening = g_bindSession.Listening() || g_midiLearn.Listening()
+        || g_playlistMidiLearn != PlaylistMidiListen::None;
 
     static KeyLatch spaceLatch;
     if (spaceLatch.Poll(glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS,
@@ -4337,6 +4954,38 @@ void processInput(GLFWwindow *window, float deltaTime) {
     if (f7Latch.Poll(glfwGetKey(window, GLFW_KEY_F7) == GLFW_PRESS,
                      ShortcutAllowed(ShortcutKey::F7, textInput, false)))
         g_performLayout.ToggleKeyMap();
+
+    auto liveShaderOwnsKey = [](int key) {
+        auto* shader = dynamic_cast<ShaderEffect*>(FindEffectById(g_performLayout.ActiveNodeId()));
+        if (shader == nullptr)
+            return false;
+        return !shader->Keybinds().OwnerDisplayName(shader->id, key, "").empty();
+    };
+    const bool playlistKeys = !textInput && !playlistBindListening;
+
+    static KeyLatch f8Latch;
+    if (f8Latch.Poll(glfwGetKey(window, GLFW_KEY_F8) == GLFW_PRESS,
+                     ShortcutAllowed(ShortcutKey::F8, textInput, false)
+                         && !playlistBindListening
+                         && !liveShaderOwnsKey(GLFW_KEY_F8)))
+        TogglePlaylistSidebar();
+
+    static KeyLatch playlistLeftLatch;
+    static KeyLatch playlistRightLatch;
+    static KeyLatch playlistPageUpLatch;
+    static KeyLatch playlistPageDownLatch;
+    if (playlistLeftLatch.Poll(glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS,
+                               playlistKeys && !liveShaderOwnsKey(GLFW_KEY_LEFT)))
+        PlaylistStep(-1);
+    if (playlistRightLatch.Poll(glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS,
+                                playlistKeys && !liveShaderOwnsKey(GLFW_KEY_RIGHT)))
+        PlaylistStep(1);
+    if (playlistPageUpLatch.Poll(glfwGetKey(window, GLFW_KEY_PAGE_UP) == GLFW_PRESS,
+                                 playlistKeys && !liveShaderOwnsKey(GLFW_KEY_PAGE_UP)))
+        PlaylistStep(-1);
+    if (playlistPageDownLatch.Poll(glfwGetKey(window, GLFW_KEY_PAGE_DOWN) == GLFW_PRESS,
+                                   playlistKeys && !liveShaderOwnsKey(GLFW_KEY_PAGE_DOWN)))
+        PlaylistStep(1);
 
     bool committedThisFrame = false;
     PollBindListen(window, textInput, committedThisFrame);
@@ -4599,6 +5248,7 @@ static void RenderHotReloadPrompt() {
     WriteTransitionObject(sceneJson["transition"], g_transitions.Global(), false);
     WriteSceneGlide(sceneJson, g_glidePercent);
     WriteSceneMidiDevice(sceneJson, g_midiDeviceName);
+    sceneJson["playlist"] = g_playlist.ToJson();
 
     SeedSceneTracks();
     // Serialize actual effects from g_scene
@@ -4644,10 +5294,11 @@ void LoadScene(const std::string& filePath) {
         sceneJson = nlohmann::json();
     }
 
+    // A missing Image Loader file keeps the node. An empty path still fails inside the parser.
     const ParseResult parsed = ParseSceneText(buffer.str(), [](const std::string& path) {
         std::error_code ec;
         return std::filesystem::is_regular_file(path, ec);
-    });
+    }, false);
     if (!parsed.ok) {
         g_consoleLog = parsed.error.empty() ? "The scene was not replaced." : parsed.error;
         return;
@@ -4696,6 +5347,18 @@ void LoadScene(const std::string& filePath) {
     g_timelineDrag.Cancel();
     g_scene.swap(candidate);
     SeedSceneTracks();
+
+    std::unordered_map<int, int> fileToRuntime;
+    const size_t playlistCount = std::min(document.nodes.size(), g_scene.size());
+    for (size_t index = 0; index < playlistCount; ++index) {
+        if (g_scene[index])
+            fileToRuntime[document.nodes[index].fileId] = g_scene[index]->id;
+    }
+    g_playlist = PlaylistModel::FromJson(sceneJson.value("playlist", nlohmann::json()));
+    g_playlist.RewriteEffectIds(fileToRuntime);
+    PrunePlaylist();
+    g_playlistMidiLearn = PlaylistMidiListen::None;
+    g_transitions.ClearNextOverride();
 
     if (parsed.document.hasTimeline)
         g_timelineState = parsed.document.timeline;
@@ -4747,9 +5410,7 @@ void LoadScene(const std::string& filePath) {
     if (!locatorNotes.empty())
         g_consoleLog += "\n" + locatorNotes;
     for (const auto& effect_ptr : g_scene) {
-        if (auto* se = dynamic_cast<ShaderEffect*>(effect_ptr.get())) {
-            if (!se->LoadNotice().empty())
-                g_consoleLog += se->LoadNotice() + "\n";
-        }
+        if (effect_ptr && !effect_ptr->LoadNotice().empty())
+            g_consoleLog += effect_ptr->LoadNotice() + "\n";
     }
 }

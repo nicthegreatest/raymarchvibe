@@ -153,7 +153,7 @@ bool SceneHasShader(const SceneDocument& document) {
     return false;
 }
 
-ParseResult ParseSceneDocument(const nlohmann::json& scene, const AssetExistsFn& assetExists) {
+ParseResult ParseSceneDocument(const nlohmann::json& scene, const AssetExistsFn& assetExists, bool requireImageFiles) {
     ParseResult result;
     if (!scene.is_object()) {
         result.error = "Scene file must be a JSON object. The scene was not replaced.";
@@ -231,7 +231,9 @@ ParseResult ParseSceneDocument(const nlohmann::json& scene, const AssetExistsFn&
             }
             spec.imagePath = effectJson["imagePath"].get<std::string>();
             const bool exists = assetExists && assetExists(spec.imagePath);
-            if (spec.imagePath.empty() || !exists) {
+            // An empty path is still a broken scene. A missing file is optional so
+            // Load Scene can keep the node and warn instead of dropping the graph.
+            if (spec.imagePath.empty() || (requireImageFiles && !exists)) {
                 result.error = "Missing image asset '" + spec.imagePath + "'. The scene was not replaced.";
                 return result;
             }
@@ -279,10 +281,10 @@ ParseResult ParseSceneDocument(const nlohmann::json& scene, const AssetExistsFn&
     return result;
 }
 
-ParseResult ParseSceneText(const std::string& text, const AssetExistsFn& assetExists) {
+ParseResult ParseSceneText(const std::string& text, const AssetExistsFn& assetExists, bool requireImageFiles) {
     try {
         const nlohmann::json scene = nlohmann::json::parse(text);
-        return ParseSceneDocument(scene, assetExists);
+        return ParseSceneDocument(scene, assetExists, requireImageFiles);
     } catch (const nlohmann::json::exception& exception) {
         ParseResult result;
         result.error = std::string("Error parsing scene file. The scene was not replaced. ") + exception.what();

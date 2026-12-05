@@ -38,6 +38,16 @@ public:
     virtual Effect* GetInputEffect(int pinIndex) const { (void)pinIndex; return nullptr; }
     // Gets the primary output texture of this effect (e.g., its FBO texture).
     virtual GLuint GetOutputTexture() const { return 0; }
+    // False when this node has no picture size of its own. Callers then read the GL texture.
+    virtual bool GetOutputSize(int& width, int& height) const {
+        (void)width;
+        (void)height;
+        return false;
+    }
+    virtual const std::string& LoadNotice() const {
+        static const std::string empty;
+        return empty;
+    }
 
     // --- File Path and Naming ---
     virtual void SetSourceFilePath(const std::string& path) { (void)path; /* Base implementation can be empty */ }

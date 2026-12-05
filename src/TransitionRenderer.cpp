@@ -402,13 +402,47 @@ void TransitionRenderer::Cancel() {
     m_progress = 0.0f;
 }
 
+void TransitionRenderer::SetNextOverride(const TransitionSettings& settings) {
+    m_nextOverride = settings;
+    m_hasNextOverride = true;
+}
+
+void TransitionRenderer::ClearNextOverride() {
+    m_hasNextOverride = false;
+}
+
+float TransitionRenderer::Progress() const {
+    if (!m_active)
+        return 0.0f;
+    if (m_progress < 0.0f)
+        return 0.0f;
+    if (m_progress > 1.0f)
+        return 1.0f;
+    return m_progress;
+}
+
+const std::vector<std::string>& TransitionRenderer::OfferedTypes() {
+    ScanTypes();
+    return m_types;
+}
+
 void TransitionRenderer::OnPresentedChanged(Effect* outgoing, Effect* incoming, bool forceCut) {
+    const bool useOverride = m_hasNextOverride;
+    TransitionSettings overrideSettings = m_nextOverride;
+    m_hasNextOverride = false;
     if (outgoing == incoming) return;
     if (forceCut || incoming == nullptr) {
         Cancel();
         return;
     }
-    const TransitionSettings resolved = ResolveTransitionSettings(m_global, incoming->transitionIn);
+    TransitionSettings resolved = useOverride
+        ? overrideSettings
+        : ResolveTransitionSettings(m_global, incoming->transitionIn);
+    if (useOverride) {
+        if (resolved.type.empty())
+            resolved.type = "cut";
+        resolved.duration = ClampTransitionDuration(resolved.duration);
+    }
     Begin(outgoing, incoming, resolved);
 }
 

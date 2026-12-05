@@ -30,11 +30,8 @@ bool BuildSceneEffects(const SceneDocument& document, int width, int height, std
             effect->Deserialize(spec.raw);
             effect->Load();
 
-            if (spec.type == "ImageEffect" && effect->GetOutputTexture() == 0) {
-                error = "Could not load image asset '" + spec.imagePath + "'. The scene was not replaced.";
-                out.clear();
-                return false;
-            }
+            // A missing image used to abort the scene. The node stays, with no texture,
+            // and its load notice is shown after the scene is committed.
             if (auto* shader = dynamic_cast<ShaderEffect*>(effect.get())) {
                 if (shader->IsShadertoyMode() && spec.inputIds.size() > static_cast<size_t>(shader->GetInputPinCount()))
                     shader->EnsureInputPinCount(spec.inputIds.size());

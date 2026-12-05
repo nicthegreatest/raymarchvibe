@@ -6,6 +6,7 @@
 #include "Renderer.h"
 #include "SceneDocument.h"
 #include "ShaderCandidate.h"
+#include "TextureCache.h"
 #include "TimelineModel.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -229,12 +230,21 @@ void DeleteFramebufferCandidate(std::uint32_t fbo, std::uint32_t colour, std::ui
 } // namespace
 
 ShaderEffect::~ShaderEffect() {
+    ReleaseChannelTextures();
     if (m_shaderProgram != 0) glDeleteProgram(m_shaderProgram);
     DeleteGlTarget(m_fboID, m_fboTextureID, m_rboID);
 }
 
 GLuint ShaderEffect::GetOutputTexture() const {
     return m_fboTextureID;
+}
+
+bool ShaderEffect::GetOutputSize(int& width, int& height) const {
+    if (m_fboTextureID == 0 || m_fboWidth <= 0 || m_fboHeight <= 0)
+        return false;
+    width = m_fboWidth;
+    height = m_fboHeight;
+    return true;
 }
 
 void ShaderEffect::ResizeFrameBuffer(int width, int height) {
@@ -286,6 +296,8 @@ int ShaderEffect::GetInputPinCount() const {
 void ShaderEffect::SetInputEffect(int pinIndex, Effect* inputEffect) {
     if (pinIndex >= 0 && static_cast<size_t>(pinIndex) < m_inputs.size()) {
         m_inputs[static_cast<size_t>(pinIndex)] = inputEffect;
+        if (!m_deferTextureSync)
+            SyncChannelTextures();
     }
 }
 
@@ -296,8 +308,8 @@ Effect* ShaderEffect::GetInputEffect(int pinIndex) const {
 }
 
 void ShaderEffect::EnsureInputPinCount(size_t count) {
-    // A committed standard shader stays at one pin. Growing it back to a saved
-    // four-slot list would undo a real four-to-one change.
+    // Shadertoy scenes can restore a saved four-pin list. A standard shader's
+    // pin count comes from its declared iChannelN lines when the source commits.
     if (!m_isShadertoyMode)
         return;
     if (m_inputs.size() < count)
@@ -306,6 +318,150 @@ void ShaderEffect::EnsureInputPinCount(size_t count) {
 
 void ShaderEffect::SetShaderPinUnlink(ShaderPinUnlinkFn unlink) {
     s_pinUnlink = unlink;
+}
+
+const std::string& ShaderEffect::LoadNotice() const {
+    if (m_textureNotice.empty())
+        return m_loadNotice;
+    m_shownNotice = m_loadNotice;
+    if (!m_shownNotice.empty())
+        m_shownNotice += "\n";
+    m_shownNotice += m_textureNotice;
+    return m_shownNotice;
+}
+
+void ShaderEffect::ReleaseChannelTextures() {
+    for (TextureLease& lease : m_channelLease)
+        ReleaseCachedTexture(lease);
+}
+
+const SamplerDeclaration* ShaderEffect::DeclarationFor(int channel) const {
+    const SamplerDeclaration* found = nullptr;
+    for (const SamplerDeclaration& decl : m_samplerDecls) {
+        if (decl.channel == channel)
+            found = &decl;
+    }
+    return found;
+}
+
+std::string ShaderEffect::ChannelSourceLabel(int channel) const {
+    if (channel >= 0 && static_cast<size_t>(channel) < m_inputs.size() && m_inputs[static_cast<size_t>(channel)] != nullptr)
+        return "Linked: " + m_inputs[static_cast<size_t>(channel)]->name;
+    if (channel < 0 || channel >= 4)
+        return "Empty";
+    if (m_overrides[static_cast<size_t>(channel)].set && !m_overrides[static_cast<size_t>(channel)].texture.empty())
+        return "Picked: " + m_overrides[static_cast<size_t>(channel)].texture;
+    if (!m_isShadertoyMode) {
+        const SamplerDeclaration* decl = DeclarationFor(channel);
+        if (decl != nullptr && decl->hasDefault && !decl->defaultPath.empty())
+            return "Default: " + decl->defaultPath;
+    }
+    return "Empty";
+}
+
+void ShaderEffect::SetTexturePick(int channel, const ManifestTexture& entry) {
+    if (channel < 0 || channel >= 4)
+        return;
+    TextureOverrideSpec spec;
+    spec.pin = channel;
+    spec.set = true;
+    spec.texture = entry.id;
+    spec.wrap = entry.wrap;
+    spec.filter = entry.filter;
+    m_overrides[static_cast<size_t>(channel)] = spec;
+    if (!m_deferTextureSync)
+        SyncChannelTextures();
+}
+
+void ShaderEffect::ClearTexturePick(int channel) {
+    if (channel < 0 || channel >= 4)
+        return;
+    m_overrides[static_cast<size_t>(channel)] = TextureOverrideSpec{};
+    if (!m_deferTextureSync)
+        SyncChannelTextures();
+}
+
+void ShaderEffect::SyncChannelTextures() {
+    m_samplerDecls = ParseSamplerDeclarations(m_shaderSourceCode);
+
+    std::array<bool, 4> parseErrorNow{};
+    for (const SamplerDeclaration& decl : m_samplerDecls) {
+        if (decl.channel >= 0 && decl.channel < 4 && decl.parseError)
+            parseErrorNow[static_cast<size_t>(decl.channel)] = true;
+    }
+    for (int channel = 0; channel < 4; ++channel) {
+        const size_t index = static_cast<size_t>(channel);
+        if (parseErrorNow[index] && !m_parseErrorLogged[index]) {
+            LogTextureLine("Shader '" + name + "' iChannel" + std::to_string(channel)
+                + ": texture comment is not valid JSON. No default texture.");
+        }
+        m_parseErrorLogged[index] = parseErrorNow[index];
+        m_pinWarning[index].clear();
+        if (parseErrorNow[index])
+            m_pinWarning[index] = "Texture comment is not valid JSON.";
+    }
+
+    struct Pending {
+        bool want = false;
+        std::string spec;
+        std::string path;
+        TextureWrap wrap = TextureWrap::Repeat;
+        TextureFilter filter = TextureFilter::Mipmap;
+    };
+    std::array<Pending, 4> pending{};
+    for (int channel = 0; channel < 4; ++channel) {
+        const size_t index = static_cast<size_t>(channel);
+        if (index >= m_inputs.size() || m_inputs[index] != nullptr)
+            continue;
+        Pending& slot = pending[index];
+        if (m_overrides[index].set && !m_overrides[index].texture.empty()) {
+            slot.want = true;
+            slot.spec = m_overrides[index].texture;
+            slot.wrap = m_overrides[index].wrap;
+            slot.filter = m_overrides[index].filter;
+        } else if (!m_isShadertoyMode) {
+            const SamplerDeclaration* decl = DeclarationFor(channel);
+            if (decl != nullptr && decl->hasDefault && !decl->defaultPath.empty()) {
+                slot.want = true;
+                slot.spec = decl->defaultPath;
+                slot.wrap = decl->wrap;
+                slot.filter = decl->filter;
+            }
+        }
+        if (slot.want)
+            slot.path = ResolveAppTexture(slot.spec);
+    }
+
+    // Acquire every new lease before releasing the old ones, so a shared texture stays loaded.
+    std::array<TextureLease, 4> fresh{};
+    for (int channel = 0; channel < 4; ++channel) {
+        const size_t index = static_cast<size_t>(channel);
+        const Pending& slot = pending[index];
+        if (!slot.want)
+            continue;
+        fresh[index] = AcquireCachedTexture(slot.path, slot.wrap, slot.filter);
+        if (fresh[index].ok && fresh[index].id != 0)
+            continue;
+        const std::string shown = slot.path.empty() ? slot.spec : slot.path;
+        m_pinWarning[index] = "Could not load texture '" + slot.spec + "'.";
+        ReportTextureWarningOnce(
+            name + "\n" + std::to_string(channel) + "\n" + shown,
+            "Shader '" + name + "' iChannel" + std::to_string(channel) + ": could not load '" + shown + "'.");
+    }
+
+    for (TextureLease& lease : m_channelLease)
+        ReleaseCachedTexture(lease);
+    m_channelLease = fresh;
+
+    m_textureNotice.clear();
+    for (int channel = 0; channel < 4; ++channel) {
+        const std::string& warning = m_pinWarning[static_cast<size_t>(channel)];
+        if (warning.empty())
+            continue;
+        if (!m_textureNotice.empty())
+            m_textureNotice += "\n";
+        m_textureNotice += "iChannel" + std::to_string(channel) + ": " + warning;
+    }
 }
 
 void ShaderEffect::RememberSourceStamp() {
@@ -559,20 +715,57 @@ void ShaderEffect::Render() {
 
     glUseProgram(m_shaderProgram);
 
-    // Bind inputs, using a dummy texture for any unbound input channels
+    // Link, then a library pick or declared default, then the shared 1x1 stand-in.
+    // The stand-in uploads iChannelResolution as vec3(0) and iChannelN_active as false.
     GLint samplerLocs[] = {m_iChannel0SamplerLoc, m_iChannel1SamplerLoc, m_iChannel2SamplerLoc, m_iChannel3SamplerLoc};
+    GLint activeLocs[] = {m_iChannel0ActiveLoc, m_iChannel1ActiveLoc, m_iChannel2ActiveLoc, m_iChannel3ActiveLoc};
+    float channelResolution[12] = {};
     for (int i = 0; i < 4; ++i) {
+        GLuint texture = s_dummyTexture;
+        bool active = false;
+        int width = 0;
+        int height = 0;
+        const size_t index = static_cast<size_t>(i);
+        const bool linked = index < m_inputs.size() && m_inputs[index] != nullptr;
+        if (linked) {
+            Effect* input = m_inputs[index];
+            const GLuint inputTexture = input->GetOutputTexture();
+            if (inputTexture != 0) {
+                texture = inputTexture;
+                active = true;
+                if (!input->GetOutputSize(width, height)) {
+                    glActiveTexture(GL_TEXTURE0 + i);
+                    glBindTexture(GL_TEXTURE_2D, texture);
+                    GLint texWidth = 0;
+                    GLint texHeight = 0;
+                    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &texWidth);
+                    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &texHeight);
+                    width = texWidth;
+                    height = texHeight;
+                }
+            }
+        } else if (m_channelLease[index].ok && m_channelLease[index].id != 0) {
+            texture = static_cast<GLuint>(m_channelLease[index].id);
+            active = true;
+            width = m_channelLease[index].width;
+            height = m_channelLease[index].height;
+        }
+
         if (samplerLocs[i] != -1) {
             glActiveTexture(GL_TEXTURE0 + i);
-            if (static_cast<size_t>(i) < m_inputs.size() && m_inputs[i] != nullptr) {
-                GLuint inputTextureID = m_inputs[i]->GetOutputTexture();
-                glBindTexture(GL_TEXTURE_2D, inputTextureID != 0 ? inputTextureID : s_dummyTexture);
-            } else {
-                glBindTexture(GL_TEXTURE_2D, s_dummyTexture);
-            }
+            glBindTexture(GL_TEXTURE_2D, texture);
             glUniform1i(samplerLocs[i], i);
         }
+        if (activeLocs[i] != -1)
+            glUniform1i(activeLocs[i], active ? 1 : 0);
+        if (active) {
+            channelResolution[i * 3] = static_cast<float>(width);
+            channelResolution[i * 3 + 1] = static_cast<float>(height);
+            channelResolution[i * 3 + 2] = 1.0f;
+        }
     }
+    if (m_iChannelResolutionLoc != -1)
+        glUniform3fv(m_iChannelResolutionLoc, 4, channelResolution);
 
     // Set uniforms from parsed controls. A location from an older program is not uploaded.
     // Glide uploads the eased value. With Glide off, a "smooth" float still uploads
@@ -780,24 +973,50 @@ void ShaderEffect::RenderUI() {
     }
 
     if (ImGui::CollapsingHeader("Inputs##EffectInputs")) {
+        const TextureManifest& library = TextureLibrary();
         for (size_t i = 0; i < m_inputs.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
             ImGui::Text("iChannel%zu", i);
             ImGui::SameLine();
+            ImGui::TextUnformatted(ChannelSourceLabel(static_cast<int>(i)).c_str());
+            if (i < 4) {
+                if (!m_pinWarning[i].empty())
+                    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s", m_pinWarning[i].c_str());
+
+                if (!library.ok) {
+                    ImGui::TextDisabled("textures/manifest.json not found");
+                } else if (ImGui::BeginCombo("Library", m_overrides[i].set ? m_overrides[i].texture.c_str() : "Choose texture")) {
+                    for (const std::string& category : library.categories) {
+                        if (!category.empty())
+                            ImGui::TextDisabled("%s", category.c_str());
+                        for (const ManifestTexture& entry : library.entries) {
+                            if (entry.category != category)
+                                continue;
+                            const bool selected = m_overrides[i].set && m_overrides[i].texture == entry.id;
+                            if (ImGui::Selectable(entry.id.c_str(), selected))
+                                SetTexturePick(static_cast<int>(i), entry);
+                        }
+                        ImGui::Separator();
+                    }
+                    ImGui::EndCombo();
+                }
+                const bool pickSet = m_overrides[i].set;
+                if (!pickSet)
+                    ImGui::BeginDisabled();
+                if (ImGui::Button("Clear pick"))
+                    ClearTexturePick(static_cast<int>(i));
+                if (!pickSet)
+                    ImGui::EndDisabled();
+            }
 
             if (m_inputs[i]) {
-                // Input is connected
-                ImGui::Text("Connected: %s", m_inputs[i]->name.c_str());
-                ImGui::SameLine();
-                if (ImGui::Button("Unlink")) {
-                    m_inputs[i] = nullptr;
-                }
+                if (ImGui::Button("Unlink"))
+                    SetInputEffect(static_cast<int>(i), nullptr);
                 const GLuint textureID = static_cast<GLuint>(PreviewLinkedTexture(m_inputs[i]));
                 if (textureID != 0) {
                     ImGui::Image((void*)(intptr_t)textureID, ImVec2(64, 64), ImVec2(0,1), ImVec2(1,0)); // Flipped UVs for OpenGL texture
                 }
             } else {
-                // Input is not connected
                 if (ImGui::Button("Load Texture")) {
                     SetChannelPendingTextureLoad(static_cast<int>(i));
                     NotifyTextureDialogOpened(id, static_cast<int>(i));
@@ -2177,6 +2396,7 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
         m_deserialized_controls = nlohmann::json();
 
     try {
+        m_deferTextureSync = true;
         for (int pin : result.pinsToDisconnect) {
             if (s_pinUnlink != nullptr)
                 s_pinUnlink(id, pin);
@@ -2199,6 +2419,8 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
         m_compileErrorLog = "Shader applied successfully.";
         if (previousProgram != 0 && previousProgram != newProgram)
             glDeleteProgram(previousProgram);
+        SyncChannelTextures();
+        m_deferTextureSync = false;
     } catch (...) {
         m_shaderSourceCode = previousSource;
         m_isShadertoyMode = previousMode;
@@ -2222,6 +2444,8 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
         m_unappliedDraft = result.draftText;
         m_lastApplyCommitted = false;
         m_shaderLoaded = m_shaderProgram != 0;
+        m_deferTextureSync = false;
+        SyncChannelTextures();
         throw;
     }
 }
@@ -2238,6 +2462,7 @@ void ShaderEffect::FetchUniformLocations() {
     m_iChannel1ActiveLoc = glGetUniformLocation(m_shaderProgram, "iChannel1_active");
     m_iChannel2ActiveLoc = glGetUniformLocation(m_shaderProgram, "iChannel2_active");
     m_iChannel3ActiveLoc = glGetUniformLocation(m_shaderProgram, "iChannel3_active");
+    m_iChannelResolutionLoc = glGetUniformLocation(m_shaderProgram, "iChannelResolution");
 
     m_iResolutionLocation = glGetUniformLocation(m_shaderProgram, "iResolution");
     m_iTimeLocation = glGetUniformLocation(m_shaderProgram, "iTime");
@@ -2424,6 +2649,20 @@ nlohmann::json ShaderEffect::Serialize() const {
         }
     }
     j["input_ids"] = input_ids;
+    nlohmann::json textureOverrides = nlohmann::json::array();
+    for (int channel = 0; channel < 4; ++channel) {
+        const TextureOverrideSpec& spec = m_overrides[static_cast<size_t>(channel)];
+        if (!spec.set || spec.texture.empty())
+            continue;
+        nlohmann::json item;
+        item["pin"] = channel;
+        item["texture"] = spec.texture;
+        item["wrap"] = TextureWrapName(spec.wrap);
+        item["filter"] = TextureFilterName(spec.filter);
+        textureOverrides.push_back(std::move(item));
+    }
+    if (!textureOverrides.empty())
+        j["texture_overrides"] = std::move(textureOverrides);
     WriteTransitionIn(j, transitionIn);
 
     return j;
@@ -2469,6 +2708,13 @@ void ShaderEffect::Deserialize(const nlohmann::json& data) {
         std::string inputError;
         if (!ReadInputIdList(data["input_ids"], m_deserialized_input_ids, inputError))
             throw std::runtime_error(inputError);
+    }
+    m_overrides = {};
+    if (data.contains("texture_overrides")) {
+        for (const TextureOverrideSpec& spec : ParseTextureOverrideList(data["texture_overrides"].dump())) {
+            if (spec.pin >= 0 && spec.pin < 4)
+                m_overrides[static_cast<size_t>(spec.pin)] = spec;
+        }
     }
     ReadTransitionIn(data, transitionIn);
 }
@@ -2557,6 +2803,7 @@ std::unique_ptr<Effect> ShaderEffect::Clone() const {
     else if (!m_pendingMidi.is_null())
         newEffect->m_pendingMidi = m_pendingMidi;
     newEffect->m_colorCycleState = this->m_colorCycleState;
+    newEffect->m_overrides = this->m_overrides;
     newEffect->transitionIn = this->transitionIn;
     return newEffect;
 }

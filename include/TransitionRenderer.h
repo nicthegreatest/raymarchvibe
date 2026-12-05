@@ -24,13 +24,21 @@ public:
 
     // `forceCut` is the Shift+click path. Cut, or a node with no picture, shows `incoming` immediately.
     void OnPresentedChanged(Effect* outgoing, Effect* incoming, bool forceCut);
+    // Playlist one-shot. The next OnPresentedChanged uses this instead of the
+    // incoming node's transitionIn, then clears it. Other switches are unchanged.
+    void SetNextOverride(const TransitionSettings& settings);
+    void ClearNextOverride();
     void Begin(Effect* outgoing, Effect* incoming, const TransitionSettings& settings);
     void NotifyRemoved(Effect* effect);
     void Cancel();
 
     bool IsActive() const { return m_active; }
+    // 0 when idle, otherwise the blend position in 0..1.
+    float Progress() const;
     Effect* Target() const { return m_to; }
     Effect* Source() const { return m_from; }
+    // Discovers shaders/transitions and returns the offered type slugs, including "cut".
+    const std::vector<std::string>& OfferedTypes();
 
     // Draws the blend into a reused FBO. Returns that texture, or 0 when the caller
     // should show the presented node directly (cut, finished, or failed).
@@ -58,6 +66,8 @@ private:
 
     Renderer* m_renderer = nullptr;
     TransitionSettings m_global;
+    TransitionSettings m_nextOverride;
+    bool m_hasNextOverride = false;
     std::vector<std::string> m_types;
 
     Effect* m_from = nullptr;

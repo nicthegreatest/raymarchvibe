@@ -358,6 +358,7 @@ add_executable(RaymarchVibe
   src/SliderKeybinds.cpp
   src/SliderGlide.cpp
   src/MidiMap.cpp
+  src/Playlist.cpp
   src/TimelineModel.cpp
   src/PopupTarget.cpp
   src/ShaderEffect.cpp
@@ -403,6 +404,8 @@ add_executable(RaymarchVibe
   src/ShaderOrigin.cpp
   src/ShaderStateIO.cpp
   src/ShaderCandidate.cpp
+  src/TextureSpec.cpp
+  src/TextureCache.cpp
   src/RecordingTarget.cpp
   src/OfflineClock.cpp
   src/RecorderErrorState.cpp
@@ -445,6 +448,7 @@ endif()
 target_compile_definitions(RaymarchVibe PRIVATE
   IMGUI_IMPL_OPENGL_LOADER_GLAD
   GLFW_INCLUDE_NONE
+  RAYMARCHVIBE_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
 # RtMidi stays out of the test target. Without ALSA the app still builds, and MIDI is unavailable.
@@ -511,6 +515,8 @@ add_executable(RaymarchVibeTests
   tests/test_slider_keybinds.cpp
   tests/test_slider_glide.cpp
   tests/test_midi_map.cpp
+  tests/test_playlist.cpp
+  tests/test_textures.cpp
   tests/output_node_ui_stub.cpp
   src/InputOwnership.cpp
   src/PerformLayout.cpp
@@ -518,6 +524,7 @@ add_executable(RaymarchVibeTests
   src/SliderKeybinds.cpp
   src/SliderGlide.cpp
   src/MidiMap.cpp
+  src/Playlist.cpp
   src/TimelineModel.cpp
   src/PopupTarget.cpp
   src/Utils.cpp
@@ -528,6 +535,7 @@ add_executable(RaymarchVibeTests
   src/ShaderPreprocess.cpp
   src/ShaderStateIO.cpp
   src/ShaderCandidate.cpp
+  src/TextureSpec.cpp
   src/EditorSession.cpp
   src/ShadertoyLog.cpp
   src/OutputNode.cpp

@@ -9,6 +9,7 @@
 #include "SliderGroups.h"
 #include "SliderKeybinds.h"
 #include "ColorPaletteGenerator.h"
+#include "TextureSpec.h"
 #include <array>
 #include <cstdint>
 #include <map>
@@ -30,6 +31,7 @@ public:
     void Render() override;
     void RenderUI() override;
     GLuint GetOutputTexture() const override;
+    bool GetOutputSize(int& width, int& height) const override;
     void ResizeFrameBuffer(int width, int height);
 
     int GetInputPinCount() const override;
@@ -65,7 +67,7 @@ public:
     // Text that failed to compile. Empty after a successful apply.
     const std::string& UnappliedDraft() const { return m_unappliedDraft; }
     bool LastApplyCommitted() const { return m_lastApplyCommitted; }
-    const std::string& LoadNotice() const { return m_loadNotice; }
+    const std::string& LoadNotice() const override;
 
     // Successful shrinks ask this to unlink pins 1..n through the graph. Pin, not whole-node.
     using ShaderPinUnlinkFn = void (*)(int nodeId, int pin);
@@ -150,6 +152,12 @@ private:
     void GetGradientColor(float t, float* outColor);
     void RenderEnhancedColorControl(ShaderToyUniformControl& control, const std::string& label, int components);
     void updatePaletteSync(); // REAL-TIME PALETTE SYNCHRONIZATION
+    void SyncChannelTextures();
+    void ReleaseChannelTextures();
+    const SamplerDeclaration* DeclarationFor(int channel) const;
+    std::string ChannelSourceLabel(int channel) const;
+    void SetTexturePick(int channel, const ManifestTexture& entry);
+    void ClearTexturePick(int channel);
 
     GLuint m_shaderProgram;
     // Bumped on every committed program swap. Uniform uploads must match it.
@@ -207,6 +215,7 @@ private:
     GLint m_iChannel1ActiveLoc = -1;
     GLint m_iChannel2ActiveLoc = -1;
     GLint m_iChannel3ActiveLoc = -1;
+    GLint m_iChannelResolutionLoc = -1;
     GLint m_iCameraPositionLocation = -1;
     GLint m_iCameraMatrixLocation = -1;
     GLint m_iLightPositionLocation = -1;
@@ -265,6 +274,17 @@ private:
         bool up = false;
     };
     std::map<std::string, BoolKeyHold> m_boolHold;
+
+    std::vector<SamplerDeclaration> m_samplerDecls;
+    std::array<TextureOverrideSpec, 4> m_overrides{};
+    std::array<TextureLease, 4> m_channelLease{};
+    std::array<std::string, 4> m_pinWarning{};
+    std::array<bool, 4> m_parseErrorLogged{};
+    std::string m_textureNotice;
+    // Joined when the console reads the notice, so a link applied after Load() can drop a stale line.
+    mutable std::string m_shownNotice;
+    // Set while a compile commits, so pin unlinks do not acquire textures that a rollback would drop.
+    bool m_deferTextureSync = false;
 
     static GLuint s_dummyTexture;
     static ShaderPinUnlinkFn s_pinUnlink;

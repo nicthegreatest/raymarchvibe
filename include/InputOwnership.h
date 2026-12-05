@@ -10,7 +10,8 @@ enum class ShortcutKey {
     F3,
     F4,
     F6,
-    F7
+    F7,
+    F8
 };
 
 enum class PointerButton {
@@ -34,8 +35,8 @@ struct GestureInput {
     bool cameraControlsEnabled = false;
 };
 
-// Text input blocks Delete, Space, F1–F4, F6, and F7. Delete also needs the node canvas.
-// F1–F4, F6, F7, and Space stay global once no text field owns the keyboard.
+// Text input blocks Delete, Space, F1–F4, F6, F7, and F8. Delete also needs the node canvas.
+// F1–F4, F6, F7, F8, and Space stay global once no text field owns the keyboard.
 // F5 is not a global shortcut. The shader editor handles it while that window is focused.
 bool ShortcutAllowed(ShortcutKey key, bool textInputActive, bool canvasOwnsKeyboard);
 

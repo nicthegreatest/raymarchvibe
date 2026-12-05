@@ -9,6 +9,9 @@
 // The mainImage search used everywhere else. A successful compile is what publishes it.
 bool SourceUsesShadertoy(const std::string& source);
 int PinCountForMode(bool shadertoy);
+// Shadertoy mode is always 4. Standard mode covers the highest declared iChannel
+// (iChannel2 → 3), at least 1 and at most 4. Channels outside 0..3 are ignored.
+int PinCountForShader(bool shadertoy, const std::vector<int>& declaredChannels);
 
 struct ShaderBundle {
     std::string source;

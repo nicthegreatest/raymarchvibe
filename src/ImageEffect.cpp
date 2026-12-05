@@ -1,13 +1,29 @@
 #include "ImageEffect.h"
+
+#include "TextureCache.h"
 #include "TimelineModel.h"
 #include "imgui.h"
 #include "ImGuiFileDialog.h"
-#include "stb_image.h"
+
 #include <glad/glad.h>
-#include <iostream>
+
+#include <cstring>
+
+namespace {
+
+void CopyPathBuffer(char* dest, size_t size, const std::string& path) {
+    if (size == 0)
+        return;
+    const size_t count = path.size() < size - 1 ? path.size() : size - 1;
+    if (count > 0)
+        std::memcpy(dest, path.data(), count);
+    dest[count] = '\0';
+}
+
+} // namespace
 
 ImageEffect::ImageEffect()
-    : Effect() { // Call the default base constructor
+    : Effect() {
     name = "Image Loader";
     m_width = 0;
     m_height = 0;
@@ -15,80 +31,74 @@ ImageEffect::ImageEffect()
 }
 
 ImageEffect::~ImageEffect() {
-    if (m_textureID != 0) {
+    if (m_textureID != 0)
         glDeleteTextures(1, &m_textureID);
-    }
 }
 
 void ImageEffect::Render() {
-    // ImageEffect doesn't render in the traditional sense (like a shader),
-    // it just provides its loaded texture as an output.
+    // The loader has no framebuffer. Its picture is the texture it holds.
 }
 
 void ImageEffect::Update(float time) {
-    // No-op
+    (void)time;
 }
 
 void ImageEffect::Load() {
-    // No-op, loading is handled via UI
 }
 
 void ImageEffect::ResetParameters() {
-    // No-op
 }
 
 GLuint ImageEffect::GetOutputTexture() const {
     return m_textureID;
 }
 
-bool ImageEffect::LoadImage(const std::string& path) {
-    if (m_textureID != 0) {
-        glDeleteTextures(1, &m_textureID);
-        m_textureID = 0;
-    }
-
-    int width, height, channels;
-    stbi_set_flip_vertically_on_load(true);
-    unsigned char* data = stbi_load(path.c_str(), &width, &height, &channels, 0);
-
-    if (!data) {
-        std::cerr << "ImageEffect Error: Failed to load image: " << path << std::endl;
-        stbi_image_free(data);
+bool ImageEffect::GetOutputSize(int& width, int& height) const {
+    if (m_textureID == 0 || m_width <= 0 || m_height <= 0)
         return false;
-    }
+    width = m_width;
+    height = m_height;
+    return true;
+}
 
+void ImageEffect::RememberPath(const std::string& path) {
     m_imagePath = path;
-    strncpy(m_imagePathBuffer, path.c_str(), sizeof(m_imagePathBuffer) - 1);
-    m_imagePathBuffer[sizeof(m_imagePathBuffer) - 1] = '\0';
+    CopyPathBuffer(m_imagePathBuffer, sizeof(m_imagePathBuffer), path);
+}
 
-    GLenum format;
-    if (channels == 1)
-        format = GL_RED;
-    else if (channels == 3)
-        format = GL_RGB;
-    else if (channels == 4)
-        format = GL_RGBA;
-    else {
-        std::cerr << "ImageEffect Error: Unsupported number of channels: " << channels << std::endl;
-        stbi_image_free(data);
+void ImageEffect::ApplySamplerState() {
+    if (m_textureID == 0)
+        return;
+    glBindTexture(GL_TEXTURE_2D, m_textureID);
+    const GLint wrap = static_cast<GLint>(TextureWrapGl(m_wrap));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(TextureMinFilterGl(m_filter)));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(TextureMagFilterGl(m_filter)));
+    if (m_filter == TextureFilter::Mipmap)
+        glGenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+bool ImageEffect::LoadImage(const std::string& path) {
+    // Upload the new image fully before touching the old texture. A failed
+    // read leaves the picture and the path that were already loaded.
+    const TextureLoadResult uploaded = UploadLinearTexture(path, m_wrap, m_filter);
+    if (!uploaded.ok || uploaded.id == 0) {
+        m_loadNotice = "Could not load image '" + path + "'.";
+        ReportTextureWarningOnce("image:" + path, "Image loader '" + name + "': could not load '" + path + "'.");
         return false;
     }
 
-    glGenTextures(1, &m_textureID);
-    glBindTexture(GL_TEXTURE_2D, m_textureID);
-    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, data);
-    glGenerateMipmap(GL_TEXTURE_2D);
-
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-    stbi_image_free(data);
-
-    m_width = width;
-    m_height = height;
-    
+    if (m_textureID != 0) {
+        GLuint previous = m_textureID;
+        glDeleteTextures(1, &previous);
+    }
+    m_textureID = static_cast<GLuint>(uploaded.id);
+    m_width = uploaded.width;
+    m_height = uploaded.height;
+    RememberPath(path);
+    m_loadNotice.clear();
     return true;
 }
 
@@ -101,15 +111,29 @@ void ImageEffect::RenderUI() {
 
     if (ImGuiFileDialog::Instance()->Display("LoadImageDlgKey")) {
         if (ImGuiFileDialog::Instance()->IsOk()) {
-            std::string filePathName = ImGuiFileDialog::Instance()->GetFilePathName();
+            const std::string filePathName = ImGuiFileDialog::Instance()->GetFilePathName();
             LoadImage(filePathName);
         }
         ImGuiFileDialog::Instance()->Close();
     }
 
+    int wrapIndex = static_cast<int>(m_wrap);
+    if (ImGui::Combo("Wrap", &wrapIndex, "Repeat\0Clamp\0Mirror\0")) {
+        m_wrap = static_cast<TextureWrap>(wrapIndex);
+        ApplySamplerState();
+    }
+    int filterIndex = static_cast<int>(m_filter);
+    if (ImGui::Combo("Filter", &filterIndex, "Nearest\0Linear\0Mipmap\0")) {
+        m_filter = static_cast<TextureFilter>(filterIndex);
+        ApplySamplerState();
+    }
+
+    if (!m_loadNotice.empty())
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "%s", m_loadNotice.c_str());
+
     if (m_textureID != 0) {
         ImGui::Text("Size: %d x %d", m_width, m_height);
-        ImGui::Image((void*)(intptr_t)m_textureID, ImVec2(128, 128), ImVec2(0,1), ImVec2(1,0));
+        ImGui::Image((void*)(intptr_t)m_textureID, ImVec2(128, 128), ImVec2(0, 1), ImVec2(1, 0));
     }
 }
 
@@ -122,21 +146,33 @@ nlohmann::json ImageEffect::Serialize() const {
     WriteStoredTrack(j, track);
     j["type"] = "ImageEffect";
     j["imagePath"] = m_imagePath;
+    j["wrap"] = TextureWrapName(m_wrap);
+    j["filter"] = TextureFilterName(m_filter);
     WriteTransitionIn(j, transitionIn);
     return j;
 }
 
 void ImageEffect::Deserialize(const nlohmann::json& j) {
-    if (j.contains("name")) name = j["name"].get<std::string>();
-    if (j.contains("startTime")) startTime = j["startTime"].get<float>();
-    if (j.contains("endTime")) endTime = j["endTime"].get<float>();
+    if (j.contains("name") && j["name"].is_string())
+        name = j["name"].get<std::string>();
+    if (j.contains("startTime") && j["startTime"].is_number())
+        startTime = j["startTime"].get<float>();
+    if (j.contains("endTime") && j["endTime"].is_number())
+        endTime = j["endTime"].get<float>();
     track = ReadStoredTrack(j);
-
     ReadTransitionIn(j, transitionIn);
-    if (j.contains("imagePath")) {
-        std::string path = j["imagePath"].get<std::string>();
+
+    // Missing keys are today's sampler: repeat + trilinear.
+    if (j.contains("wrap") && j["wrap"].is_string())
+        m_wrap = TextureWrapFromName(j["wrap"].get<std::string>());
+    if (j.contains("filter") && j["filter"].is_string())
+        m_filter = TextureFilterFromName(j["filter"].get<std::string>());
+
+    if (j.contains("imagePath") && j["imagePath"].is_string()) {
+        const std::string path = j["imagePath"].get<std::string>();
         if (!path.empty()) {
-            LoadImage(path);
+            if (!LoadImage(path))
+                RememberPath(path);
         }
     }
 }
@@ -145,8 +181,9 @@ std::unique_ptr<Effect> ImageEffect::Clone() const {
     auto newEffect = std::make_unique<ImageEffect>();
     newEffect->name = this->name + " (Copy)";
     newEffect->transitionIn = this->transitionIn;
-    if (!this->m_imagePath.empty()) {
+    newEffect->m_wrap = this->m_wrap;
+    newEffect->m_filter = this->m_filter;
+    if (!this->m_imagePath.empty())
         newEffect->LoadImage(this->m_imagePath);
-    }
     return newEffect;
 }

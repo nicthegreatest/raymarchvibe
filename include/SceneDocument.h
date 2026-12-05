@@ -37,8 +37,10 @@ using AssetExistsFn = std::function<bool(const std::string& path)>;
 bool ReadInputIdList(const nlohmann::json& array, std::vector<int>& ids, std::string& error);
 bool ReadOptionalId(const nlohmann::json& value, int& id, std::string& error);
 
-ParseResult ParseSceneDocument(const nlohmann::json& scene, const AssetExistsFn& assetExists);
-ParseResult ParseSceneText(const std::string& text, const AssetExistsFn& assetExists);
+// requireImageFiles rejects a missing imagePath. Scene load passes false: the node
+// is kept and the loader warns, instead of aborting the whole file.
+ParseResult ParseSceneDocument(const nlohmann::json& scene, const AssetExistsFn& assetExists, bool requireImageFiles = true);
+ParseResult ParseSceneText(const std::string& text, const AssetExistsFn& assetExists, bool requireImageFiles = true);
 
 bool SceneHasShader(const SceneDocument& document);
 

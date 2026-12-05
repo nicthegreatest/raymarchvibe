@@ -23,6 +23,8 @@ void TestSliderGroups();
 void TestSliderKeybinds();
 void TestSliderGlide();
 void TestMidiMap();
+void TestPlaylist();
+void TestTextures();
 
 int main() {
     TestGraph();
@@ -46,6 +48,8 @@ int main() {
     TestSliderKeybinds();
     TestSliderGlide();
     TestMidiMap();
+    TestPlaylist();
+    TestTextures();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";
     return Checks().failed == 0 ? 0 : 1;
 }

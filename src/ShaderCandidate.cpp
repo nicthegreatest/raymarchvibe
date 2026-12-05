@@ -1,11 +1,28 @@
 #include "ShaderCandidate.h"
 
+#include "TextureSpec.h"
+
 bool SourceUsesShadertoy(const std::string& source) {
     return source.find("mainImage") != std::string::npos;
 }
 
 int PinCountForMode(bool shadertoy) {
     return shadertoy ? 4 : 1;
+}
+
+int PinCountForShader(bool shadertoy, const std::vector<int>& declaredChannels) {
+    if (shadertoy)
+        return 4;
+    int highest = -1;
+    for (int channel : declaredChannels) {
+        if (channel < 0 || channel > 3)
+            continue;
+        if (channel > highest)
+            highest = channel;
+    }
+    if (highest < 0)
+        return 1;
+    return highest + 1;
 }
 
 bool ShaderBundle::operator==(const ShaderBundle& other) const {
@@ -48,10 +65,16 @@ CandidateResult ApplyCandidate(const ShaderBundle& live,
         return result;
     }
 
+    std::vector<int> declaredChannels;
+    if (!mode) {
+        for (const SamplerDeclaration& decl : ParseSamplerDeclarations(newText))
+            declaredChannels.push_back(decl.channel);
+    }
+
     ShaderBundle next;
     next.source = newText;
     next.shadertoyMode = mode;
-    next.pinCount = PinCountForMode(mode);
+    next.pinCount = PinCountForShader(mode, declaredChannels);
     next.programHandle = compiled.programHandle;
     next.inputIds = live.inputIds;
     const int oldCount = live.pinCount;
