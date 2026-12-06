@@ -13,40 +13,40 @@ uniform mat4 iCameraMatrix;
 
 // --- UI Controls: PALETTE SYNCHRONIZATION DEMO ---
 // Primary control generates palette - uses semantic naming for primary role
-uniform vec3 u_primaryColor = vec3(0.8, 0.3, 1.0); // {"widget":"color", "palette":true, "label":"Primary Helix Color"}
+uniform vec3 u_primaryColor = vec3(0.8, 0.3, 1.0); // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Helix Color"}
 
 // Secondary controls sync from primary gradient - positioned at semantic locations
-uniform vec3 u_secondaryColor = vec3(0.1, 0.6, 1.0); // {"widget":"color", "palette":true, "label":"Secondary Gradient A"}
-uniform vec3 u_tertiaryColor = vec3(1.0, 0.3, 0.2); // {"widget":"color", "palette":true, "label":"Tertiary Gradient T"}
-uniform vec3 u_accentColor = vec3(0.3, 1.0, 0.4); // {"widget":"color", "palette":true, "label":"Accent Gradient G"}
-uniform vec3 u_highlightColor = vec3(1.0, 0.8, 0.2); // {"widget":"color", "palette":true, "label":"Highlight Gradient C"}
+uniform vec3 u_secondaryColor = vec3(0.1, 0.6, 1.0); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Gradient A"}
+uniform vec3 u_tertiaryColor = vec3(1.0, 0.3, 0.2); // {"widget":"color", "group":"Colour", "palette":true, "label":"Tertiary Gradient T"}
+uniform vec3 u_accentColor = vec3(0.3, 1.0, 0.4); // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Gradient G"}
+uniform vec3 u_highlightColor = vec3(1.0, 0.8, 0.2); // {"widget":"color", "group":"Colour", "palette":true, "label":"Highlight Gradient C"}
 
 // Connection colors sync from gradient positions
-uniform vec3 u_connectionPrimary = vec3(0.9, 0.5, 1.2); // {"widget":"color", "palette":true, "label":"Primary Connections"}
-uniform vec3 u_connectionSecondary = vec3(1.2, 0.7, 0.8); // {"widget":"color", "palette":true, "label":"Secondary Connections"}
+uniform vec3 u_connectionPrimary = vec3(0.9, 0.5, 1.2); // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Connections"}
+uniform vec3 u_connectionSecondary = vec3(1.2, 0.7, 0.8); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Connections"}
 
 // Textured colors sync as well
-uniform vec3 u_lightPrimary = vec3(1.0, 0.9, 0.8); // {"widget":"color", "palette":true, "label":"Primary Light"}
-uniform vec3 u_glowSecondary = vec3(0.4, 0.8, 1.0); // {"widget":"color", "palette":true, "label":"Secondary Glow"}
+uniform vec3 u_lightPrimary = vec3(1.0, 0.9, 0.8); // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Light"}
+uniform vec3 u_glowSecondary = vec3(0.4, 0.8, 1.0); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Glow"}
 
 // Non-palette controls (structure/behavior)
-uniform float u_recursion = 5.0;       // {"widget":"slider", "min":1.0, "max":8.0, "label":"Recursion Depth", "smooth":true}
-uniform float u_radius = 0.5;          // {"widget":"slider", "min":0.1, "max":2.0, "label":"Helix Radius"}
-uniform float u_twist = 5.0;           // {"widget":"slider", "min":0.1, "max":15.0, "label":"Twist Amount"}
-uniform float u_speed = 0.6;           // {"widget":"slider", "min":0.0, "max":3.0, "label":"Motion Speed"}
+uniform float u_recursion = 5.0;       // {"widget":"slider", "group":"Quality", "min":1.0, "max":8.0, "label":"Recursion Depth", "smooth":true}
+uniform float u_radius = 0.5;          // {"widget":"slider", "group":"Shape", "min":0.1, "max":2.0, "label":"Helix Radius"}
+uniform float u_twist = 5.0;           // {"widget":"slider", "group":"Motion", "min":0.1, "max":15.0, "label":"Twist Amount"}
+uniform float u_speed = 0.6;           // {"widget":"slider", "group":"Motion", "min":0.0, "max":3.0, "label":"Motion Speed"}
 // Gain x33 for the normalised 0..1 band contract: bands were raw means of ~1-8, so 0.003 went dead
-uniform float u_audio_react = 0.1;   // {"widget":"slider", "min":0.0, "max":0.32, "label":"Audio Reactivity"}
-uniform float u_morph_amount = 0.3;    // {"widget":"slider", "min":0.0, "max":1.0, "label":"Morph Amount"}
-uniform float u_fractal_scale = 2.3;   // {"widget":"slider", "min":0.5, "max":4.0, "label":"Fractal Scale"}
-uniform float u_connection_spacing = 0.5; // {"widget":"slider", "min":0.2, "max":1.5, "label":"Connection Spacing"}
-uniform float u_glow_intensity = 1.5;  // {"widget":"slider", "min":0.0, "max":4.0, "label":"Glow Intensity"}
-uniform float u_brightness = 1.0;      // {"widget":"slider", "min":0.1, "max":3.0, "label":"Brightness"}
-uniform bool u_enable_fog = true;      // {"label":"Enable Atmospheric Fog"}
+uniform float u_audio_react = 0.1;   // {"widget":"slider", "group":"Audio", "min":0.0, "max":0.32, "label":"Audio Reactivity"}
+uniform float u_morph_amount = 0.3;    // {"widget":"slider", "group":"Motion", "min":0.0, "max":1.0, "label":"Morph Amount"}
+uniform float u_fractal_scale = 2.3;   // {"widget":"slider", "group":"Shape", "min":0.5, "max":4.0, "label":"Fractal Scale"}
+uniform float u_connection_spacing = 0.5; // {"widget":"slider", "group":"Shape", "min":0.2, "max":1.5, "label":"Connection Spacing"}
+uniform float u_glow_intensity = 1.5;  // {"widget":"slider", "group":"Look", "min":0.0, "max":4.0, "label":"Glow Intensity"}
+uniform float u_brightness = 1.0;      // {"widget":"slider", "group":"Colour", "min":0.1, "max":3.0, "label":"Brightness"}
+uniform bool u_enable_fog = true;      // {"group":"Other","label":"Enable Atmospheric Fog"}
 
 // Fixed background colors (non-palette)
-uniform vec3 u_bg_color_bottom = vec3(0.01, 0.005, 0.02); // {"widget":"color", "label":"Background Bottom Color"}
-uniform vec3 u_bg_color_top = vec3(0.1, 0.05, 0.2); // {"widget":"color", "label":"Background Top Color"}
-uniform float u_bg_gradient_power = 2.0; // {"widget":"slider", "min":0.1, "max":5.0, "label":"Background Gradient Power"}
+uniform vec3 u_bg_color_bottom = vec3(0.01, 0.005, 0.02); // {"widget":"color", "group":"Colour", "label":"Background Bottom Color"}
+uniform vec3 u_bg_color_top = vec3(0.1, 0.05, 0.2); // {"widget":"color", "group":"Colour", "label":"Background Top Color"}
+uniform float u_bg_gradient_power = 2.0; // {"widget":"slider", "group":"Colour", "min":0.1, "max":5.0, "label":"Background Gradient Power"}
 
 // --- Mathematical Constants ---
 const float PI = 3.14159265359;

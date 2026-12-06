@@ -67,6 +67,7 @@ Reviewed `src/VideoRecorder.cpp`, `src/VideoRecorder.h`, the menu and F1 call si
 - [ ] **Organise Shader Folders:** The `shaders/`, `shaders/templates/`, and `shaders/presets/` folders are disorganized. Many files are broken, unused, or outdated. A cleanup is needed. This involves:
     - Identifying and removing broken or redundant shaders.
     - Creating a list of outdated presets that should be reimagined using the modern `SHADERS.md` template format.
+    - See **Shader library organization** below for the folder-layout and uniform-grouping plan (2026-12-06).
 
 - [ ] **Implement Text Rendering Effect:** Create a new `TextEffect` node that allows rendering text onto the screen. This should include the following features:
     - Wavy text animation.
@@ -110,7 +111,7 @@ Every shader therefore has to re-implement per-band log windows, a sensitivity c
 - [ ] **sRGB upload** (`GL_SRGB8_ALPHA8` for `"colorspace":"srgb"`); today `colorspace` is ignored and shaders decode albedo themselves (`TEX_SRGB_DECODE` in `textured_starter.frag`).
 - [ ] **Named samplers and extra slots** (`label` / `slot` keys, more than four channels).
 - [ ] **Ping-pong feedback buffer** so a shader can read its own previous frame.
-- [ ] **Picker polish:** thumbnails in the Perform ▸ Inputs library list.
+- [ ] **Picker polish:** thumbnails in the Perform ▸ Textures library list.
 
 ## Documentation / Inspiration (added 2026-10-24)
 
@@ -123,3 +124,48 @@ For now a desktop launcher (`~/.local/share/applications/raymarchvibe.desktop`, 
 - [ ] Shader paths: the app loads `shaders/...` relative to the working folder. Look them up from an install data dir (`/app/share/raymarchvibe/shaders`) and keep user shaders in `~/.var/app/...` or a chosen folder.
 - [ ] Permissions: `--device=dri` (GL), `--socket=pulseaudio` (audio), `--device=all` (ALSA MIDI), `--filesystem=home` (load/save shaders and recordings), `--socket=wayland/x11`.
 - [ ] Set a GLFW Wayland app id / X11 class `dev.nic.RaymarchVibe` so the dock icon matches; ship the icon, `.desktop` and metainfo files.
+
+## Shader library organization (plan, 2026-12-06)
+
+Nic asked for a small plan: now that the playlist exists, put similar-looking shaders in folders, then group uniforms so the Perform panel and MIDI mapping are easier to scan. Plan only; nothing has been moved.
+
+### Phase A — folders
+
+Plain lowercase folders under `shaders/`, named for what the piece looks like. Keep the set small. New shaders go in the closest existing folder; add a folder only when a second piece needs it. Use `git mv` so history follows. Finished work should be saved in the style folder, not dumped in `templates/` (update `SHADER_WORKFLOW.md` when the move happens).
+
+Leave in place:
+
+- `shaders/templates/` — starters only: `visual_starter.frag`, `audio_reactive_starter.frag`, `textured_starter.frag`, plus the `ichannel_visualizer.frag` utility.
+- `shaders/templates/post_processing/` — filters (already organised). `filter_vignette.frag` still lives in `templates/`; leave it until the Add Effect path is updated.
+- `shaders/transitions/` — playlist transitions (already organised).
+- Engine files at the `shaders/` root: `texture.frag`, `texture.vert`, `passthrough.vert`, and the default `raymarch_v2.frag` (hardcoded in `src/main.cpp` and the README).
+
+Proposed style folders (current library shaders):
+
+- `mandelbrot/` — Mandelbrot / Mandelbox family. `mandelbox_dive_v3.frag`
+- `stylized/` — composed scenes and "looks". `infinite_cathedral_corridor.frag`, `infinite_cathedral_corridor_v2.frag`, `neon_truchet_city.frag`, `neon_truchet_city_v2.frag`, `moonlit_spooky_forest_v3.frag`, `moonlit_spooky_forest_v4.frag`
+- `fractal/` — purely fractal / recursive geometry. `apollonian_network_improved.frag`, `bezier_fractal_visualizer.frag`, `organic_fractal_tree.frag`, `RecursiveRubiksCube.frag`, `recursive_dna_helix.frag`
+- `kaleidoscope/` — kaleido / IFS / trippy folds. `kaleidoscopic_ifs_temple.frag`, `psychedelic_smiley.frag` (the smiley could equally live in stylized)
+- `organic/` — soft / living forms. `dna_helix_morph.frag`, `gemini_bubble.frag`, `shape_soap_bubble_advanced.frag`, `organic_audio_viz.frag`, `morphing_particles.frag` (nebula weave; could get a `particles/` folder later)
+
+Needs a home (do not invent a folder for one file yet): `tusi_couple.frag`.
+
+App-side checklist for Raymarch_Vibe, before or with the move:
+
+- [ ] `src/NodeTemplates.cpp` hardcodes `shaders/templates/` paths for Organic Audio Viz, Organic Fractal Tree, and Bezier Fractal Visualizer. Update those after the files move.
+- [ ] File ▸ Load Shader and playlist Add Shader should browse subfolders (ImGuiFileDialog can already enter folders; confirm, and consider starting the dialog in `shaders/`).
+- [ ] Saved scenes store the locator path (e.g. `shaders/templates/foo.frag`). `ResolveShaderLocator` has no filename fallback today — add one (or rewrite saved paths) so old scenes and playlists still load.
+- [ ] Leave `shaders/raymarch_v2.frag`, `shaders/texture.*`, and `shaders/transitions/` alone. CMake `copy_directory` already copies subfolders, so the build copy is fine.
+
+The older cleanup bullets above (remove broken files, reimagine outdated presets) can happen in the same pass, but they are separate from the move.
+
+### Phase B — uniform grouping (after folders)
+
+The Perform panel already groups sliders as Colour, Motion, Audio, Quality, Other (`include/SliderGroups.h`). A `"group"` key in the uniform JSON comment already overrides the name heuristic, for example `// {"widget":"slider", "group":"Motion", "min":0.0, "max":1.0}`. Recognised names: Colour/Color, Motion, Audio, Quality, Other. No library shader sets `"group"` yet, so placement is heuristic-only and size/shape controls often land in Other.
+
+- [ ] Use consistent uniform names so the heuristic, the Perform list, and MIDI learn stay predictable: colours (`PrimaryColor`, `u_hue`, …), scale/size/shape (`u_scale`, `u_size`, …), warp/time/speed (`u_warp`, `u_twist`, … — never a global `u_speed` that multiplies `iTime`), audio (`u_audioSensitivity`, `u_tripIntensity`, …), camera (`u_camAngle`, `u_zoom`, …), debug (`u_debugView`).
+- [ ] Set `"group"` explicitly where the heuristic would guess wrong (size/shape often → Other; camera usually → Motion, which is fine unless we split it out; Debug View → Other). That is enough to make MIDI mapping and the Perform UI easier to read.
+- [ ] Optional later, with Raymarch_Vibe: add first-class Camera, Shape, and Debug groups if Other gets crowded. Not required to start.
+- [ ] Pilot on one shader first (`textured_starter.frag` or `neon_truchet_city_v2.frag`), check the Perform panel and a MIDI bind, then roll the same comment style out in small batches.
+
+Do not start Phase A or B until Nic is ready.

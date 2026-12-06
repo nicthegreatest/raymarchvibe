@@ -29,31 +29,31 @@ uniform float iTime;
 uniform vec4 iAudioBands;
 uniform vec4 iAudioBandsAtt;
 
-uniform vec3 u_primaryColor = vec3(0.85, 0.55, 0.25);   // {"widget":"color", "palette":true, "label":"Primary Color"}
-uniform vec3 u_secondaryColor = vec3(0.20, 0.45, 0.85); // {"widget":"color", "palette":true, "label":"Secondary Color"}
-uniform vec3 u_accentColor = vec3(1.0, 0.35, 0.65);     // {"widget":"color", "palette":true, "label":"Accent Color"}
+uniform vec3 u_primaryColor = vec3(0.85, 0.55, 0.25);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Color"}
+uniform vec3 u_secondaryColor = vec3(0.20, 0.45, 0.85); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
+uniform vec3 u_accentColor = vec3(1.0, 0.35, 0.65);     // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
-uniform float u_camSpeed = 1.0;      // {"widget":"slider", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform int u_iterations = 5;        // {"widget":"slider", "label":"Iterations", "min":2, "max":7}
-uniform float u_ifsScale = 3.0;      // {"widget":"slider", "label":"IFS Scale", "min":2.4, "max":3.4, "step":0.01, "smooth":true}
-uniform float u_offsetXY = 1.0;      // {"widget":"slider", "label":"Fold Offset XY", "min":0.6, "max":1.4, "step":0.01, "smooth":true}
-uniform float u_offsetZ = 1.0;       // {"widget":"slider", "label":"Fold Offset Z", "min":0.4, "max":1.6, "step":0.01, "smooth":true}
-uniform float u_foldAngleA = 0.12;   // {"widget":"slider", "label":"Fold Angle A (base)", "min":-0.6, "max":0.6, "step":0.005, "smooth":true}
-uniform float u_foldAngleB = 0.05;   // {"widget":"slider", "label":"Fold Angle B (base)", "min":-0.6, "max":0.6, "step":0.005, "smooth":true}
-uniform float u_bassFold = 1.0;      // {"widget":"slider", "label":"Bass Fold Amount", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_midFold = 1.0;       // {"widget":"slider", "label":"Mid Fold Amount", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_trebleFold = 1.0;    // {"widget":"slider", "label":"Treble Fold Amount", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_audioReact = 1.0;    // {"widget":"slider", "label":"Audio Reactivity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_audioSens = 0.0;     // {"widget":"slider", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "step":0.05, "smooth":true}
-uniform float u_beatThreshold = 0.45; // {"widget":"slider", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9, "step":0.01}
-uniform float u_coreGlow = 1.0;      // {"widget":"slider", "label":"Core Glow", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "label":"Pulse Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_depthGlow = 1.0;     // {"widget":"slider", "label":"Depth Glow", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_fog = 1.0;           // {"widget":"slider", "label":"Fog", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_exposure = 1.0;      // {"widget":"slider", "label":"Exposure", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_colorCycle = 0.0;    // {"widget":"slider", "label":"Colour Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
-uniform int u_maxSteps = 110;        // {"widget":"slider", "label":"Max Steps", "min":48, "max":200}
-uniform int u_debugView = 0;         // {"widget":"slider", "label":"Debug View (0 off, 1 meters, 2 depth)", "min":0, "max":2}
+uniform float u_camSpeed = 1.0;      // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform int u_iterations = 5;        // {"widget":"slider", "group":"Quality", "label":"Iterations", "min":2, "max":7}
+uniform float u_ifsScale = 3.0;      // {"widget":"slider", "group":"Shape", "label":"IFS Scale", "min":2.4, "max":3.4, "step":0.01, "smooth":true}
+uniform float u_offsetXY = 1.0;      // {"widget":"slider", "group":"Shape", "label":"Fold Offset XY", "min":0.6, "max":1.4, "step":0.01, "smooth":true}
+uniform float u_offsetZ = 1.0;       // {"widget":"slider", "group":"Shape", "label":"Fold Offset Z", "min":0.4, "max":1.6, "step":0.01, "smooth":true}
+uniform float u_foldAngleA = 0.12;   // {"widget":"slider", "group":"Shape", "label":"Fold Angle A (base)", "min":-0.6, "max":0.6, "step":0.005, "smooth":true}
+uniform float u_foldAngleB = 0.05;   // {"widget":"slider", "group":"Shape", "label":"Fold Angle B (base)", "min":-0.6, "max":0.6, "step":0.005, "smooth":true}
+uniform float u_bassFold = 1.0;      // {"widget":"slider", "group":"Audio", "label":"Bass Fold Amount", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_midFold = 1.0;       // {"widget":"slider", "group":"Audio", "label":"Mid Fold Amount", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_trebleFold = 1.0;    // {"widget":"slider", "group":"Audio", "label":"Treble Fold Amount", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_audioReact = 1.0;    // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_audioSens = 0.0;     // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "step":0.05, "smooth":true}
+uniform float u_beatThreshold = 0.45; // {"widget":"slider", "group":"Audio", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9, "step":0.01}
+uniform float u_coreGlow = 1.0;      // {"widget":"slider", "group":"Look", "label":"Core Glow", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "group":"Audio", "label":"Pulse Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_depthGlow = 1.0;     // {"widget":"slider", "group":"Look", "label":"Depth Glow", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_fog = 1.0;           // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_exposure = 1.0;      // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_colorCycle = 0.0;    // {"widget":"slider", "group":"Colour", "label":"Colour Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform int u_maxSteps = 110;        // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":48, "max":200}
+uniform int u_debugView = 0;         // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters, 2 depth)", "min":0, "max":2}
 
 const int MAX_ITER = 7;
 const int STEP_CAP = 200;

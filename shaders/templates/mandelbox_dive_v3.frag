@@ -39,39 +39,39 @@ uniform vec4 iAudioBands;      // raw: x=bass, y=mids, z=treble, w=overall (0..1
 uniform vec4 iAudioBandsAtt;   // enveloped: same layout (0..1)
 
 // --- UI Controls ---
-uniform float u_camSpeed = 1.0;        // {"widget":"slider", "label":"Camera Speed", "min":0.0, "max":4.0, "step":0.01, "smooth":true}
-uniform float u_boxScale = 3.0;        // {"widget":"slider", "label":"Mandelbox Scale", "min":1.6, "max":4.0, "step":0.01, "smooth":true}
-uniform float u_foldLimit = 1.0;       // {"widget":"slider", "label":"Fold Limit", "min":0.5, "max":1.5, "step":0.01, "smooth":true}
-uniform float u_minRadius = 0.5;       // {"widget":"slider", "label":"Min Radius", "min":0.1, "max":1.0, "step":0.01, "smooth":true}
-uniform float u_fixedRadius = 1.0;     // {"widget":"slider", "label":"Fixed Radius", "min":0.5, "max":1.5, "step":0.01, "smooth":true}
-uniform int u_iterations = 11;         // {"widget":"slider", "label":"Fractal Iterations", "min":4, "max":20}
-uniform int u_maxSteps = 110;          // {"widget":"slider", "label":"Max Raymarch Steps", "min":40, "max":220}
-uniform float u_audioReact = 1.0;      // {"widget":"slider", "label":"Audio Reactivity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_audioSens = 0.0;       // {"widget":"slider", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "step":0.05, "smooth":true}
-uniform int u_debugView = 0;           // {"widget":"slider", "label":"Debug View (0 off, 1 meters, 2 depth)", "min":0, "max":2}
-uniform float u_glowIntensity = 1.0;   // {"widget":"slider", "label":"Glow Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_shimmer = 1.0;         // {"widget":"slider", "label":"Treble Shimmer", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_kaleido = 0.0;         // {"widget":"slider", "label":"Kaleidoscope Amount", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
-uniform int u_kaleidoSegments = 6;     // {"widget":"slider", "label":"Kaleidoscope Segments", "min":2, "max":16}
-uniform float u_fogDensity = 0.15;     // {"widget":"slider", "label":"Fog Density", "min":0.0, "max":0.6, "step":0.005, "smooth":true}
-uniform float u_colorCycle = 0.15;     // {"widget":"slider", "label":"Colour Cycle Speed", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":4.0, "step":0.01, "smooth":true}
+uniform float u_boxScale = 3.0;        // {"widget":"slider", "group":"Shape", "label":"Mandelbox Scale", "min":1.6, "max":4.0, "step":0.01, "smooth":true}
+uniform float u_foldLimit = 1.0;       // {"widget":"slider", "group":"Shape", "label":"Fold Limit", "min":0.5, "max":1.5, "step":0.01, "smooth":true}
+uniform float u_minRadius = 0.5;       // {"widget":"slider", "group":"Shape", "label":"Min Radius", "min":0.1, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_fixedRadius = 1.0;     // {"widget":"slider", "group":"Shape", "label":"Fixed Radius", "min":0.5, "max":1.5, "step":0.01, "smooth":true}
+uniform int u_iterations = 11;         // {"widget":"slider", "group":"Quality", "label":"Fractal Iterations", "min":4, "max":20}
+uniform int u_maxSteps = 110;          // {"widget":"slider", "group":"Quality", "label":"Max Raymarch Steps", "min":40, "max":220}
+uniform float u_audioReact = 1.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_audioSens = 0.0;       // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "step":0.05, "smooth":true}
+uniform int u_debugView = 0;           // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters, 2 depth)", "min":0, "max":2}
+uniform float u_glowIntensity = 1.0;   // {"widget":"slider", "group":"Look", "label":"Glow Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_shimmer = 1.0;         // {"widget":"slider", "group":"Audio", "label":"Treble Shimmer", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_kaleido = 0.0;         // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Amount", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform int u_kaleidoSegments = 6;     // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Segments", "min":2, "max":16}
+uniform float u_fogDensity = 0.15;     // {"widget":"slider", "group":"Look", "label":"Fog Density", "min":0.0, "max":0.6, "step":0.005, "smooth":true}
+uniform float u_colorCycle = 0.15;     // {"widget":"slider", "group":"Colour", "label":"Colour Cycle Speed", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
 // Shockwaves
-uniform float u_shockIntensity = 1.0;  // {"widget":"slider", "label":"Shockwave Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_shockSpeed = 1.0;      // {"widget":"slider", "label":"Shockwave Speed", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_ringWidth = 0.3;       // {"widget":"slider", "label":"Ring Width", "min":0.05, "max":1.0, "step":0.01, "smooth":true}
-uniform float u_beatThreshold = 0.45;  // {"widget":"slider", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9, "step":0.01}
+uniform float u_shockIntensity = 1.0;  // {"widget":"slider", "group":"Audio", "label":"Shockwave Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_shockSpeed = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Shockwave Speed", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_ringWidth = 0.3;       // {"widget":"slider", "group":"Shape", "label":"Ring Width", "min":0.05, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_beatThreshold = 0.45;  // {"widget":"slider", "group":"Audio", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9, "step":0.01}
 // Per-band folds
-uniform float u_bassTwist = 1.0;       // {"widget":"slider", "label":"Bass Fold Twist", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_midSphereFold = 1.0;   // {"widget":"slider", "label":"Mid Sphere-Fold", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_trebleRotation = 1.0;  // {"widget":"slider", "label":"Treble Rotation", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_bassTwist = 1.0;       // {"widget":"slider", "group":"Audio", "label":"Bass Fold Twist", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_midSphereFold = 1.0;   // {"widget":"slider", "group":"Audio", "label":"Mid Sphere-Fold", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_trebleRotation = 1.0;  // {"widget":"slider", "group":"Audio", "label":"Treble Rotation", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
 // Frequency-mapped depth glow
-uniform float u_depthGlow = 1.0;       // {"widget":"slider", "label":"Depth Glow Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_depthBias = 0.0;       // {"widget":"slider", "label":"Depth Split Bias", "min":-0.5, "max":0.5, "step":0.01, "smooth":true}
+uniform float u_depthGlow = 1.0;       // {"widget":"slider", "group":"Look", "label":"Depth Glow Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_depthBias = 0.0;       // {"widget":"slider", "group":"Shape", "label":"Depth Split Bias", "min":-0.5, "max":0.5, "step":0.01, "smooth":true}
 
 // Palette (primary generates, secondary/accent sync)
-uniform vec3 u_primaryColor = vec3(0.95, 0.45, 0.15);   // {"widget":"color", "palette":true, "label":"Primary Color"}
-uniform vec3 u_secondaryColor = vec3(0.20, 0.55, 0.95); // {"widget":"color", "palette":true, "label":"Secondary Color"}
-uniform vec3 u_accentColor = vec3(0.85, 0.25, 0.85);    // {"widget":"color", "palette":true, "label":"Accent Color"}
+uniform vec3 u_primaryColor = vec3(0.95, 0.45, 0.15);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Color"}
+uniform vec3 u_secondaryColor = vec3(0.20, 0.55, 0.95); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
+uniform vec3 u_accentColor = vec3(0.85, 0.25, 0.85);    // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 // --- End UI Controls ---
 
 const float PI = 3.14159265359;

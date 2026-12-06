@@ -13,35 +13,35 @@ uniform vec4 iAudioBandsAtt;   // Attack-smoothed audio bands
 
 // --- Advanced UI Controls ---
 // Tree Structure & Shape
-uniform int u_iterations = 20;                  // {"widget":"slider", "min":2, "max":30, "label":"Iterations"}
-uniform float u_angle = 0.8;                    // {"widget":"slider", "min":-2.0, "max":2.0, "label":"Base Angle"}
-uniform float u_scale = 0.85;                    // {"widget":"slider", "min":0.5, "max":0.98, "label":"Branch Scale"}
-uniform float u_thickness = 0.6;                // {"widget":"slider", "min":0.1, "max":2.0, "label":"Thickness"}
-uniform float u_heart_shape = 0.5;              // {"widget":"slider", "min":-1.0, "max":1.0, "label":"Heart Shape"}
-uniform float u_fractal_complexity = 1.0;        // {"widget":"slider", "min":0.0, "max":2.0, "label":"Fractal Complexity"}
+uniform int u_iterations = 20;                  // {"widget":"slider", "group":"Quality", "min":2, "max":30, "label":"Iterations"}
+uniform float u_angle = 0.8;                    // {"widget":"slider", "group":"Shape", "min":-2.0, "max":2.0, "label":"Base Angle"}
+uniform float u_scale = 0.85;                    // {"widget":"slider", "group":"Shape", "min":0.5, "max":0.98, "label":"Branch Scale"}
+uniform float u_thickness = 0.6;                // {"widget":"slider", "group":"Shape", "min":0.1, "max":2.0, "label":"Thickness"}
+uniform float u_heart_shape = 0.5;              // {"widget":"slider", "group":"Shape", "min":-1.0, "max":1.0, "label":"Heart Shape"}
+uniform float u_fractal_complexity = 1.0;        // {"widget":"slider", "group":"Shape", "min":0.0, "max":2.0, "label":"Fractal Complexity"}
 
 // Audio Reactivity (Shape/Motion)
-uniform float u_thickness_reactivity = 0.3;     // {"widget":"slider", "min":0.0, "max":3.0, "label":"Thickness Reactivity"}
-uniform float u_audio_reactivity = 0.2;         // {"widget":"slider", "min":0.0, "max":2.0, "label":"Angle Reactivity"}
-uniform float u_treble_heart_reactivity = 0.3;    // {"widget":"slider", "min":0.0, "max":2.0, "label":"Treble Heart Reactivity"}
-uniform float u_sway = 0.15;                     // {"widget":"slider", "min":0.0, "max":0.5, "label":"Wind Sway"}
+uniform float u_thickness_reactivity = 0.3;     // {"widget":"slider", "group":"Audio", "min":0.0, "max":3.0, "label":"Thickness Reactivity"}
+uniform float u_audio_reactivity = 0.2;         // {"widget":"slider", "group":"Audio", "min":0.0, "max":2.0, "label":"Angle Reactivity"}
+uniform float u_treble_heart_reactivity = 0.3;    // {"widget":"slider", "group":"Audio", "min":0.0, "max":2.0, "label":"Treble Heart Reactivity"}
+uniform float u_sway = 0.15;                     // {"widget":"slider", "group":"Motion", "min":0.0, "max":0.5, "label":"Wind Sway"}
 
 // Colors
-uniform vec3 u_color = vec3(0.9, 0.6, 0.3);      // {"widget":"color", "label":"Tree Color"}
-uniform vec3 u_colorB = vec3(0.8, 0.3, 0.5);    // {"widget":"color", "label":"Branch Tip Color"}
-uniform float u_gradient_mix = 0.7;             // {"widget":"slider", "min":0.0, "max":1.0, "label":"Gradient Mix"}
-uniform vec3 u_color_bass = vec3(1.0, 0.2, 0.2); // {"widget":"color", "label":"Color Bass"}
-uniform vec3 u_color_mid = vec3(1.0, 0.8, 0.2);  // {"widget":"color", "label":"Color Mid"}
-uniform vec3 u_color_treble = vec3(0.2, 0.8, 1.0); // {"widget":"color", "label":"Color Treble"}
-uniform vec3 u_background_color = vec3(0.0, 0.0, 0.02); // {"widget":"color", "label":"Background Color"}
+uniform vec3 u_color = vec3(0.9, 0.6, 0.3);      // {"widget":"color", "group":"Colour", "label":"Tree Color"}
+uniform vec3 u_colorB = vec3(0.8, 0.3, 0.5);    // {"widget":"color", "group":"Colour", "label":"Branch Tip Color"}
+uniform float u_gradient_mix = 0.7;             // {"widget":"slider", "group":"Colour", "min":0.0, "max":1.0, "label":"Gradient Mix"}
+uniform vec3 u_color_bass = vec3(1.0, 0.2, 0.2); // {"widget":"color", "group":"Colour", "label":"Color Bass"}
+uniform vec3 u_color_mid = vec3(1.0, 0.8, 0.2);  // {"widget":"color", "group":"Colour", "label":"Color Mid"}
+uniform vec3 u_color_treble = vec3(0.2, 0.8, 1.0); // {"widget":"color", "group":"Colour", "label":"Color Treble"}
+uniform vec3 u_background_color = vec3(0.0, 0.0, 0.02); // {"widget":"color", "group":"Colour", "label":"Background Color"}
 
 // Effects & Noise
-uniform float u_color_reactivity = 0.3;         // {"widget":"slider", "min":0.0, "max":2.0, "label":"Color Reactivity"}
-uniform float u_noise_strength = 0.08;          // {"widget":"slider", "min":0.0, "max":0.5, "label":"Color Noise"}
-uniform float u_edge_noise = 0.3;               // {"widget":"slider", "min":0.0, "max":2.0, "label":"Edge Noise"}
-uniform float u_warp_reactivity = 0.2;          // {"widget":"slider", "min":0.0, "max":2.0, "label":"Warp Reactivity"}
-uniform float u_iridescence = 0.5;             // {"widget":"slider", "min":0.0, "max":2.0, "label":"Iridescence"}
-uniform float u_glow_intensity = 1.2;          // {"widget":"slider", "min":0.0, "max":3.0, "label":"Glow Intensity"}
+uniform float u_color_reactivity = 0.3;         // {"widget":"slider", "group":"Audio", "min":0.0, "max":2.0, "label":"Color Reactivity"}
+uniform float u_noise_strength = 0.08;          // {"widget":"slider", "group":"Colour", "min":0.0, "max":0.5, "label":"Color Noise"}
+uniform float u_edge_noise = 0.3;               // {"widget":"slider", "group":"Shape", "min":0.0, "max":2.0, "label":"Edge Noise"}
+uniform float u_warp_reactivity = 0.2;          // {"widget":"slider", "group":"Audio", "min":0.0, "max":2.0, "label":"Warp Reactivity"}
+uniform float u_iridescence = 0.5;             // {"widget":"slider", "group":"Colour", "min":0.0, "max":2.0, "label":"Iridescence"}
+uniform float u_glow_intensity = 1.2;          // {"widget":"slider", "group":"Look", "min":0.0, "max":3.0, "label":"Glow Intensity"}
 
 // --- Mathematical Constants ---
 const float PI = 3.14159265359;

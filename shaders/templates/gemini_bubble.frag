@@ -13,32 +13,32 @@ uniform sampler2D iChannel0;
 uniform bool iChannel0_active;
 
 // --- Advanced Shader Parameters ---
-uniform vec3 u_baseColor = vec3(0.05, 0.0, 0.15);         // {"widget":"color", "label":"Base Color"}
-uniform float u_iridescence = 1.5;                      // {"widget":"slider", "min":0.0, "max":5.0, "label":"Iridescence"}
-uniform float u_iridescenceSpeed = 0.5;                 // {"widget":"slider", "min":0.0, "max":2.0, "label":"Iridescence Speed"}
-uniform float u_refraction = 0.08;                      // {"widget":"slider", "min":0.0, "max":0.5, "label":"Refraction"}
-uniform float u_bubble_density = 2.0;                   // {"widget":"slider", "min":0.5, "max":6.0, "label":"Bubble Density"}
-uniform float u_complexity = 8.0;                       // {"widget":"slider", "min":1.0, "max":15.0, "label":"Complexity"}
+uniform vec3 u_baseColor = vec3(0.05, 0.0, 0.15);         // {"widget":"color", "group":"Colour", "label":"Base Color"}
+uniform float u_iridescence = 1.5;                      // {"widget":"slider", "group":"Colour", "min":0.0, "max":5.0, "label":"Iridescence"}
+uniform float u_iridescenceSpeed = 0.5;                 // {"widget":"slider", "group":"Colour", "min":0.0, "max":2.0, "label":"Iridescence Speed"}
+uniform float u_refraction = 0.08;                      // {"widget":"slider", "group":"Look", "min":0.0, "max":0.5, "label":"Refraction"}
+uniform float u_bubble_density = 2.0;                   // {"widget":"slider", "group":"Shape", "min":0.5, "max":6.0, "label":"Bubble Density"}
+uniform float u_complexity = 8.0;                       // {"widget":"slider", "group":"Shape", "min":1.0, "max":15.0, "label":"Complexity"}
 
 // --- Advanced Lighting Parameters ---
-uniform vec3 u_lightPosition1 = vec3(3.0, 4.0, -2.0);   // {"label":"Light Position 1"}
-uniform vec3 u_lightColor1 = vec3(1.0, 0.3, 0.7);        // {"widget":"color", "label":"Light Color 1"}
-uniform vec3 u_lightPosition2 = vec3(-3.0, -2.0, -3.0);  // {"label":"Light Position 2"}
-uniform vec3 u_lightColor2 = vec3(0.2, 0.8, 1.0);        // {"widget":"color", "label":"Light Color 2"}
-uniform vec3 u_lightPosition3 = vec3(0.0, 5.0, 2.0);      // {"label":"Light Position 3"}
-uniform vec3 u_lightColor3 = vec3(0.9, 0.9, 0.3);        // {"widget":"color", "label":"Light Color 3"}
-uniform float u_diffuseStrength = 1.2;                  // {"widget":"slider", "min":0.0, "max":3.0, "label":"Diffuse"}
-uniform float u_specularStrength = 1.5;                 // {"widget":"slider", "min":0.0, "max":3.0, "label":"Specular"}
-uniform float u_shininess = 128.0;                       // {"widget":"slider", "min":2.0, "max":512.0, "label":"Shininess"}
-uniform float u_metallic = 0.3;                          // {"widget":"slider", "min":0.0, "max":1.0, "label":"Metallic"}
-uniform float u_roughness = 0.2;                          // {"widget":"slider", "min":0.0, "max":1.0, "label":"Roughness"}
+uniform vec3 u_lightPosition1 = vec3(3.0, 4.0, -2.0);   // {"group":"Look","label":"Light Position 1"}
+uniform vec3 u_lightColor1 = vec3(1.0, 0.3, 0.7);        // {"widget":"color", "group":"Colour", "label":"Light Color 1"}
+uniform vec3 u_lightPosition2 = vec3(-3.0, -2.0, -3.0);  // {"group":"Look","label":"Light Position 2"}
+uniform vec3 u_lightColor2 = vec3(0.2, 0.8, 1.0);        // {"widget":"color", "group":"Colour", "label":"Light Color 2"}
+uniform vec3 u_lightPosition3 = vec3(0.0, 5.0, 2.0);      // {"group":"Look","label":"Light Position 3"}
+uniform vec3 u_lightColor3 = vec3(0.9, 0.9, 0.3);        // {"widget":"color", "group":"Colour", "label":"Light Color 3"}
+uniform float u_diffuseStrength = 1.2;                  // {"widget":"slider", "group":"Look", "min":0.0, "max":3.0, "label":"Diffuse"}
+uniform float u_specularStrength = 1.5;                 // {"widget":"slider", "group":"Look", "min":0.0, "max":3.0, "label":"Specular"}
+uniform float u_shininess = 128.0;                       // {"widget":"slider", "group":"Look", "min":2.0, "max":512.0, "label":"Shininess"}
+uniform float u_metallic = 0.3;                          // {"widget":"slider", "group":"Look", "min":0.0, "max":1.0, "label":"Metallic"}
+uniform float u_roughness = 0.2;                          // {"widget":"slider", "group":"Look", "min":0.0, "max":1.0, "label":"Roughness"}
 
 // --- Advanced Noise & Audio Parameters ---
-uniform float u_noise_scale = 15.0;                      // {"widget":"slider", "min":0.1, "max":50.0, "label":"Noise Scale"}
-uniform float u_noise_strength = 0.05;                   // {"widget":"slider", "min":0.0, "max":0.3, "label":"Noise Strength"}
-uniform float u_audio_scale_reactivity = 0.5;            // {"widget":"slider", "min":0.0, "max":3.0, "label":"Audio Scale Reactivity"}
-uniform float u_audio_reactivity = 0.8;                 // {"widget":"slider", "min":0.0, "max":3.0, "label":"Audio Reactivity"}
-uniform float u_time_multiplier = 1.2;                   // {"widget":"slider", "min":0.0, "max":5.0, "step":0.1, "label":"Time Multiplier"}
+uniform float u_noise_scale = 15.0;                      // {"widget":"slider", "group":"Shape", "min":0.1, "max":50.0, "label":"Noise Scale"}
+uniform float u_noise_strength = 0.05;                   // {"widget":"slider", "group":"Shape", "min":0.0, "max":0.3, "label":"Noise Strength"}
+uniform float u_audio_scale_reactivity = 0.5;            // {"widget":"slider", "group":"Audio", "min":0.0, "max":3.0, "label":"Audio Scale Reactivity"}
+uniform float u_audio_reactivity = 0.8;                 // {"widget":"slider", "group":"Audio", "min":0.0, "max":3.0, "label":"Audio Reactivity"}
+uniform float u_time_multiplier = 1.2;                   // {"widget":"slider", "group":"Motion", "min":0.0, "max":5.0, "step":0.1, "label":"Time Multiplier"}
 
 // --- Mathematical Constants ---
 const float PI = 3.14159265359;

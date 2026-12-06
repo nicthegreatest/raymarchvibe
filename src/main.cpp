@@ -19,6 +19,7 @@
 #include <iomanip>
 #include <regex>
 #include <memory>
+#include <optional>
 #include <queue>
 #include <mutex>
 #include <nlohmann/json.hpp> // For scene save/load
@@ -69,6 +70,7 @@
 #include "InputOwnership.h"
 #include "PerformLayout.h"
 #include "OutputWindow.h"
+#include "PerformSliderControls.h"
 #include "Playlist.h"
 #include "TimelineModel.h"
 #include "Utils.h"
@@ -110,6 +112,7 @@ void RenderHelpWindow();
 void RenderKeyboardMap();
 void RenderConsoleWindow();
 void RenderAudioReactivityWindow();
+void RenderMidiWindow();
 void RenderShadertoyWindow();
 void RenderFpsMeter();
 void RenderCameraHelpText();
@@ -268,6 +271,9 @@ static float g_glidePercent = 0.0f;
 // Empty means no MIDI input is open. Saved on the scene as "midiDevice".
 static std::string g_midiDeviceName;
 #ifdef RAYMARCHVIBE_HAS_MIDI
+static std::optional<MidiEvent> g_lastMidiEvent;
+#endif
+#ifdef RAYMARCHVIBE_HAS_MIDI
 static MidiInput g_midiInput;
 static std::vector<std::string> g_midiPortNames;
 static bool g_midiPortsListed = false;
@@ -302,6 +308,7 @@ static bool g_showConsoleWindow = false;
 // static bool g_showRenderViewWindow = true; // Render View is not a typical window, handled by main loop's final render pass.
 static bool g_showTimelineWindow = false;
 static bool g_showAudioWindow = false;
+static bool g_showMidiWindow = false;
 static bool g_showShadertoyWindow = false;
 static bool g_showFpsMeter = false;
 
@@ -1197,6 +1204,7 @@ void RenderMenuBar() {
             ImGui::MenuItem("Console", nullptr, &g_showConsoleWindow);
             ImGui::MenuItem("Timeline", nullptr, &g_showTimelineWindow);
             ImGui::MenuItem("Shadertoy", nullptr, &g_showShadertoyWindow);
+            ImGui::MenuItem("MIDI", nullptr, &g_showMidiWindow);
             ImGui::Separator();
             ImGui::MenuItem("FPS Meter", "F4", &g_showFpsMeter);
             const bool cameraControlsBefore = g_cameraControlsEnabled;
@@ -1308,6 +1316,9 @@ void RenderMenuBar() {
         }
         // F3 still toggles this window.
         ImGui::MenuItem("Audio", nullptr, &g_showAudioWindow);
+        bool showBind = ShowPerformSliderControls();
+        if (ImGui::MenuItem("Bind", nullptr, &showBind))
+            LogOutputSettings(SetShowPerformSliderControls(showBind));
 
         ImGui::EndMainMenuBar();
     }
@@ -2124,6 +2135,8 @@ void DrainMidiInput() {
         g_performKeyStatus = "MIDI port closed: " + closed;
     }
     const std::vector<MidiEvent> events = g_midiInput.Drain();
+    if (!events.empty())
+        g_lastMidiEvent = events.back();
     int playlistLearnSkip = -1;
     if (g_midiLearn.Listening()) {
         // A slider learn owns the next message. Drop a playlist listen rather than steal it.
@@ -2427,6 +2440,23 @@ static void AcceptPlaylistDrop(int index, int& reorderFrom, int& reorderTo) {
     ImGui::EndDragDropTarget();
 }
 
+// Scroll body for the Perform panel and the Playlist tab. The inner child is
+// a little narrower than the scroll area so full-width sliders and headers
+// stop short of the scrollbar, leaving the same gap as the window's left padding.
+static void BeginPaddedSidebarScroll(const char* scrollId, const char* insetId, float footer) {
+    ImGui::BeginChild(scrollId, ImVec2(0.0f, -footer), ImGuiChildFlags_None);
+    const float rightPad = ImGui::GetStyle().WindowPadding.x;
+    const float width = ImMax(1.0f, ImGui::GetContentRegionAvail().x - rightPad);
+    ImGui::BeginChild(insetId, ImVec2(width, 0.0f),
+        ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+}
+
+static void EndPaddedSidebarScroll() {
+    ImGui::EndChild();
+    ImGui::EndChild();
+}
+
 static void RenderPlaylistTab() {
     const int count = g_playlist.Size();
     if (count == 1)
@@ -2465,7 +2495,7 @@ static void RenderPlaylistTab() {
     float footer = line * 3.0f;
     if (g_transitions.IsActive())
         footer += line * 2.0f;
-    ImGui::BeginChild("##playlistrows", ImVec2(0.0f, -footer), false);
+    BeginPaddedSidebarScroll("##playlistrows", "##playlistinset", footer);
 
     const int live = PlaylistLiveIndex();
     const int nextIndex = PlaylistModel::NextIndex(live, count, g_playlist.loop);
@@ -2585,7 +2615,7 @@ static void RenderPlaylistTab() {
         ImGui::PopID();
     }
 
-    ImGui::EndChild();
+    EndPaddedSidebarScroll();
 
     if (removeIndex >= 0)
         g_playlist.Remove(removeIndex);
@@ -2643,47 +2673,19 @@ static void RenderPlaylistTab() {
     }
 }
 
-void RenderPerformPanel() {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float width = PerformPanelWidth(viewport->WorkSize.x);
-    const float height = ImMax(1.0f, viewport->WorkSize.y);
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - width, viewport->WorkPos.y), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
-
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize
-        | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoBringToFrontOnFocus;
-    if (!ImGui::Begin("Perform", nullptr, flags)) {
+void RenderMidiWindow() {
+    ImGui::SetNextWindowSize(ImVec2(360.0f, 180.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("MIDI", &g_showMidiWindow)) {
         ImGui::End();
-        ImGui::PopStyleVar();
         return;
     }
-
-    const bool forcingPlaylist = g_forcePlaylistTab;
-    if (ImGui::BeginTabBar("##sidebartabs")) {
-        if (ImGui::BeginTabItem("Perform")) {
-            if (!forcingPlaylist)
-                g_sidebarOnPlaylistTab = false;
-
-    const float footer = ImGui::GetFrameHeightWithSpacing();
-    ImGui::BeginChild("##performbody", ImVec2(0.0f, -footer), false);
-
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Glide");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys and MIDI set that target.");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::SliderFloat("##performGlide", &g_glidePercent, 0.0f, 100.0f, "%.0f%%");
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys and MIDI set that target.");
-    g_glidePercent = ClampGlidePercent(g_glidePercent);
 
 #ifdef RAYMARCHVIBE_HAS_MIDI
     if (!g_midiPortsListed)
         RefreshMidiPortList();
+
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("MIDI");
+    ImGui::TextUnformatted("Device");
     ImGui::SameLine();
     const float midiGap = ImGui::GetStyle().ItemInnerSpacing.x;
     const float refreshWidth = ImGui::CalcTextSize("Refresh").x + ImGui::GetStyle().FramePadding.x * 2.0f;
@@ -2708,9 +2710,60 @@ void RenderPerformPanel() {
         RefreshMidiPortList();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Look again for MIDI input ports");
+
+    if (g_midiDeviceName.empty())
+        ImGui::TextUnformatted("Status: None");
+    else
+        ImGui::Text("Status: Connected to %s", g_midiDeviceName.c_str());
+
+    if (g_lastMidiEvent.has_value())
+        ImGui::Text("Last message: %s", FormatLastMidiMessage(*g_lastMidiEvent).c_str());
+    else
+        ImGui::TextUnformatted("Last message: None");
+
+    // Future input settings (sensitivity and the like) go below the last-message line.
 #else
     ImGui::TextDisabled("MIDI unavailable");
 #endif
+
+    ImGui::End();
+}
+
+void RenderPerformPanel() {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float width = PerformPanelWidth(viewport->WorkSize.x);
+    const float height = ImMax(1.0f, viewport->WorkSize.y);
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - width, viewport->WorkPos.y), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize
+        | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoBringToFrontOnFocus;
+    if (!ImGui::Begin("Perform", nullptr, flags)) {
+        ImGui::End();
+        ImGui::PopStyleVar();
+        return;
+    }
+
+    const bool forcingPlaylist = g_forcePlaylistTab;
+    if (ImGui::BeginTabBar("##sidebartabs")) {
+        if (ImGui::BeginTabItem("Perform")) {
+            if (!forcingPlaylist)
+                g_sidebarOnPlaylistTab = false;
+
+    const float footer = ImGui::GetFrameHeightWithSpacing();
+    BeginPaddedSidebarScroll("##performbody", "##performinset", footer);
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Glide");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys and MIDI set that target.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##performGlide", &g_glidePercent, 0.0f, 100.0f, "%.0f%%");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0%% is instant. Higher values ease the picture toward the slider. 100%% settles in about 2 seconds. Keys and MIDI set that target.");
+    g_glidePercent = ClampGlidePercent(g_glidePercent);
 
     Effect* effect = FindEffectById(g_performLayout.ActiveNodeId());
     if (!effect) {
@@ -2725,7 +2778,7 @@ void RenderPerformPanel() {
         ImGui::PopID();
     }
 
-    ImGui::EndChild();
+    EndPaddedSidebarScroll();
     const char* statusLine = g_performKeyStatus.empty() ? " " : g_performKeyStatus.c_str();
     ImGui::TextUnformatted(statusLine);
 
@@ -2771,12 +2824,13 @@ void RenderHelpWindow() {
     ImGui::BulletText("Playlist next: Right arrow or Page Down. Previous: Left arrow or Page Up. A slider bind on the live shader wins for those keys and for F8 and F9. M beside Next and Prev learns a global MIDI note or CC");
     ImGui::BulletText("Space: Show or hide the interface");
     ImGui::BulletText("Shift+click a node: Cut (instant switch)");
-    ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse), right-click resets, L locks");
+    ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse). Right-click a slider for Lock, Reset, Bind key and MIDI bind");
+    ImGui::BulletText("Bind, in the menu bar after Audio, shows the L, R, B and M buttons on each slider. They stay hidden until you turn it on. A small L, B or M mark still appears on a locked or bound slider");
     ImGui::BulletText("B binds two keys. Click B, press the down key, then the up key. Esc cancels. Right-click B uses the next free pair: Q/E, R/F, T/G, Y/H, U/J");
     ImGui::BulletText("M learns MIDI. Click M, then move a knob or fader. A badge such as 1:16 is the channel and CC (channels are 1-16). Esc, or clicking M again, cancels. Right-click M or the badge to unbind");
     ImGui::BulletText("CC 0 is the slider minimum and CC 127 is the maximum. A checkbox is off for 0-63 and on for 64-127. A note turns a checkbox on and off. A number follows a CC only. A colour or vector sets every channel to that value");
     ImGui::BulletText("A locked slider ignores MIDI. A fader still moves unlocked sliders while a text field is focused. Glide eases a MIDI move the same way it eases the wheel");
-    ImGui::BulletText("The Perform header picks a MIDI input. Refresh updates the list. None means nothing is open. If a port cannot be opened, the choice stays on None");
+    ImGui::BulletText("View > MIDI picks a MIDI input. Refresh updates the list. None means nothing is open. If a port cannot be opened, the choice stays on None. The window also shows the most recent CC or note");
     ImGui::BulletText("Hold a bound key to move that slider. A full range takes about 3 seconds. Shift is 10x slower, Ctrl is 4x faster. Ctrl wins if both are held");
     ImGui::BulletText("Glide, in the Perform header, eases the picture toward the sliders. 0 is instant. Higher values catch up more slowly, and 100%% settles in about 2 seconds. Keys still ramp the target. MIDI sets that same target, so the picture eases the same way");
     ImGui::BulletText("A locked slider ignores its keys. Typing in a text field does not move sliders or finish a bind");
@@ -5437,6 +5491,7 @@ int main(int argc, char** argv) {
     // ImGui's backend already set a monitor callback; ours chains to it and puts it back at shutdown.
     g_prevMonitorCallback = glfwSetMonitorCallback(OutputMonitorCallback);
     LoadAndApplyOutputWindow();
+    LogOutputSettings(ApplyLoadedPerformSliderControlsPrefs().error);
 
     while(!glfwWindowShouldClose(window)) {
         PollOutputWindowClose();
@@ -5816,6 +5871,7 @@ int main(int argc, char** argv) {
             performWasVisible = performVisible;
             if (performVisible) RenderPerformPanel();
             if (g_showAudioWindow) RenderAudioReactivityWindow();
+            if (g_showMidiWindow) RenderMidiWindow();
             if (g_showShadertoyWindow) RenderShadertoyWindow();
             if (g_showFpsMeter) RenderFpsMeter();
             if (g_performLayout.HelpVisible()) RenderHelpWindow();

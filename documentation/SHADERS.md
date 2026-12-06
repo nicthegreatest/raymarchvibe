@@ -13,7 +13,7 @@ This document is the **authoritative specification** for the format, rendering r
 | `SHADER_WORKFLOW.md` | The four-stage process with copy-paste prompts and Nic's sign-off checklist |
 | `AUDIO_REACTIVITY.md` | Audio uniforms, measured levels, the helper block, beat/drop detection, effect recipes, Debug View, EQ tuning |
 | `SHADER_TECHNIQUES.md` | Advanced SDF, colour, lighting, motion, post-processing, psychedelic toolkit, inspiration analysis |
-| `TEXTURES.md` | Declared default textures, the `iChannel` pins and Perform ▸ Inputs picker, the `textures/` library, colour space, texture recipes |
+| `TEXTURES.md` | Declared default textures, the `iChannel` pins and Perform ▸ Textures picker, the `textures/` library, colour space, texture recipes |
 
 ## 0. How shaders are made: the four-stage workflow
 
@@ -280,7 +280,7 @@ Declare the uniforms your shader uses. Each one is uploaded only if the compiled
 
 **Not provided:** there is no `iFps` and no `iProgress` uniform — the app has no lookup for either, so a shader that declares them silently reads `0.0`. Five in-repo templates still declare them, and none of the five reads the value (`bezier_fractal_visualizer.frag`, `gemini_bubble.frag`, `organic_audio_viz.frag`, `organic_fractal_tree.frag`, `viz_circular_audio.frag`).
 
-**Textures:** `iChannel0`–`iChannel3` are filled, per channel, by a linked node, then a library pick from **Perform ▸ Inputs**, then the default declared on the sampler line, then a 1×1 black stand-in. A standard shader gets one pin per declared `iChannelN` (up to four); a Shadertoy-mode shader always has four. Everything uploads as linear `GL_RGBA8` with a vertical flip, so decode albedo yourself, and keep a procedural fallback. Workflow, declaration syntax, the `textures/` library and recipes: `TEXTURES.md`.
+**Textures:** `iChannel0`–`iChannel3` are filled, per channel, by a linked node, then a library pick from **Perform ▸ Textures**, then the default declared on the sampler line, then a 1×1 black stand-in. A standard shader gets one pin per declared `iChannelN` (up to four); a Shadertoy-mode shader always has four. Everything uploads as linear `GL_RGBA8` with a vertical flip, so decode albedo yourself, and keep a procedural fallback. Workflow, declaration syntax, the `textures/` library and recipes: `TEXTURES.md`.
 
 
 **Audio uniforms** (`iAudioAmp`, `iAudioBands`, `iAudioBandsAtt`): their exact semantics (bins, normalisation, envelope), measured real-world levels, the paste-ready helper and beat detection are in `AUDIO_REACTIVITY.md` (3.1–3.4). A visual-pass shader (stage 1) declares **none** of them.
@@ -298,7 +298,7 @@ The app builds controls from the branch the compiler uses. It understands `#ifde
 
 Anything else in the condition (a comparison, arithmetic, `&&`, `||`, or a name the app cannot resolve, including names that start with `GL_` or `__`) makes that branch and its siblings unknown. A name that still appears once is still a control. A name that appears more than once gets no slider. The controls panel then says, for example, `Control "u_gain" is declared in more than one #if branch that the app can't tell apart (lines 3 and 5). Its slider is hidden.` The shader still runs, and that uniform keeps the GLSL default. If `u_speed` is hidden this way, the clock runs at 1.0, the same as a shader with no `u_speed`.
 
-A `#define` in an off branch is hidden. A `//#define NAME` line stays a tick box, and it does not define the name for these tests. Two `#define` lines with the same name are labelled `NAME (line N)`, with the line number in the file, and each slider or tick changes only that line. Dragging a value keeps the `// {json}` comment, so the range and the label stay.
+A `#define` in an off branch is hidden from those tests. A `//#define NAME` line does not define the name for these tests. The Perform panel no longer shows Shader Defines or Global Constants sections, so a `#define` or a `const` is whatever the file says; change one by editing the shader. Parsing of `#define` and `const` is unchanged.
 
 ### 4.2 Supported Widget Types
 
@@ -313,15 +313,47 @@ uniform float u_scale = 1.0; // {"widget":"slider", "min":0.0, "max":10.0}
 uniform int u_count = 5; // {"widget":"slider", "min":1, "max":20}
 ```
 
-The Perform panel sorts these controls into Colour, Motion, Audio, Quality, and Other. A section with no controls is hidden. Add an optional `"group"` key to the same comment to choose the section: `Colour` (or `Color`), `Motion`, `Audio`, `Quality`, or `Other`. The match ignores case and surrounding spaces. Any other word is ignored, and the panel guesses from the name and the label: colour words first, then audio, then motion, then quality.
+The Perform panel sorts these controls into Colour, Look, Shape, Motion, Camera, Audio, Quality, Debug, and Other. A section with no controls is hidden. The `"group"` key in the same comment picks the section (case and surrounding spaces are ignored; `Color` is accepted for `Colour`). If it is missing or unrecognised the panel only guesses from the name and label (and that guess never picks Look or Shape), so **every slider and colour uniform must carry an explicit `"group"`** (see "Slider groups" below).
 
-Hover an unlocked slider and roll the wheel to nudge it. Shift is a fine step (0.1% of the range), Ctrl is a coarse step (10%). An integer moves by 1, or by 10 with Ctrl. `step` does not change the wheel. The L button locks that slider for this node until you quit. A locked slider ignores the drag, the wheel, its keys, and MIDI. The lock is not saved in the scene. Right-click the slider, or the R button, puts that one control back to the default written in the shader.
+#### Slider groups (required)
 
-The B button binds two keys. Click it, press the down key, then the up key. Esc cancels. Right-click B uses the next free pair of Q/E, R/F, T/G, Y/H, and U/J. Holding a bound key moves the control across its range in about 3 seconds. Shift is ten times slower and Ctrl is four times faster. An integer moves in whole steps (Ctrl steps by 10). A bool's down key turns it off and its up key turns it on. A colour or vector moves the channel last nudged by the wheel, or the first channel if the wheel has not touched it. The pairs are saved in the scene on that shader. W, A, S, and D are not used, so they stay free for the camera.
+Put `"group":"<Group>"` straight after `"widget"` on every `float`/`int`/`bool`/`vecN` uniform that has a `// {...}` comment:
+
+```glsl
+uniform float u_camSpeed = 0.6; // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0}
+```
+
+| Group | What belongs in it |
+|---|---|
+| `Colour` | Colour identity: palette and colour pickers, hue, tint, saturation, contrast, gamma, iridescence, gradient, colour cycle, invert, posterize. |
+| `Look` | Lighting and atmosphere: glow, bloom, exposure, fog, haze, sheen, shadows, reflections, grain, specular, metal, opacity, shafts, trails. |
+| `Shape` | Scene and shape content: counts, density, size, scale, thickness, radius, layers, segments, folds, complexity, length, height. |
+| `Motion` | Anything that moves and is not a camera rig: speeds, rates, time, rotation, warp, twist, flow, drift, morph, ripple. A zoom *speed* that is not a camera control stays here. |
+| `Camera` | The view: cam/camera/FOV, camera height and angle, pan, orbit, and a bare Zoom that changes the view. Bare "height" (nave height, bar height) is Shape. |
+| `Audio` | How the music drives the shader: reactivity, sensitivity, beat threshold, trip intensity, bass/mid/treble gains, pulse strength. |
+| `Quality` | Performance and fidelity: ray steps, iterations, epsilon, samples, max distance, shadow steps, recursion, detail, AA, quality levels, dither. |
+| `Debug` | Debug View, show-normals and other debug overlays. |
+| `Other` | Seeds, toggles and enables, plus anything unmatched. |
+
+Do not hand-tag a whole shader. Write the sliders, then run the tool from the repo root. It decides each group from a fixed, ordered rule table (name, label, widget type), writes the tag into the comment without touching anything else on the line, and leaves any `"group"` you already set alone:
+
+```
+python3 tools/tag_slider_groups.py shaders/templates/my_shader.frag          # dry run: shows each pick and the rule that made it
+python3 tools/tag_slider_groups.py --apply shaders/templates/my_shader.frag  # writes the tags
+python3 tools/tag_slider_groups.py --check                                   # lint: exits 1 if any slider lacks a valid group
+```
+
+If a pick is wrong for your shader, set `"group"` by hand on that line (it wins), or add a per-file exception to `OVERRIDES` at the top of the tool. Run `--check` before handing a shader over.
+
+Hover an unlocked slider and roll the wheel to nudge it. Shift is a fine step (0.1% of the range), Ctrl is a coarse step (10%). An integer moves by 1, or by 10 with Ctrl. `step` does not change the wheel. The L, R, B and M buttons on each slider are hidden by default. **Bind**, a top-level item in the menu bar after Audio, shows them again, and the choice is remembered. A locked, key-bound or MIDI-bound slider keeps a small L, B or M mark. Right-click a slider for Lock, Reset, Bind key and MIDI bind.
+
+Lock holds that slider for this node until you quit. A locked slider ignores the drag, the wheel, its keys, and MIDI. The lock is not saved in the scene. Reset puts that one control back to the default written in the shader.
+
+Bind key binds two keys. Choose it, press the down key, then the up key. Esc cancels. With the buttons shown, the B button does the same, and right-click B uses the next free pair of Q/E, R/F, T/G, Y/H, and U/J. Holding a bound key moves the control across its range in about 3 seconds. Shift is ten times slower and Ctrl is four times faster. An integer moves in whole steps (Ctrl steps by 10). A bool's down key turns it off and its up key turns it on. A colour or vector moves the channel last nudged by the wheel, or the first channel if the wheel has not touched it. The pairs are saved in the scene on that shader. W, A, S, and D are not used, so they stay free for the camera.
 
 The Perform header has a Glide slider from 0 to 100%. It is saved on the scene as `glide`. 0% is instant. 100% eases every slider toward its target with a 2 second time constant. The handle stays on the target. Held keys still move that target at the ramp rate above; Glide only eases the value the shader sees, so the ramp is not smoothed twice. A checkbox switches at once. A colour or other vector eases one channel at a time. `u_speed` still scales the clock from the target.
 
-The M button learns MIDI. Click it, then move a knob or fader. Esc, or clicking M again, cancels. A badge such as `1:16` is the channel (1–16) and the CC. Right-click M or the badge unbinds it. CC 0 is the minimum and CC 127 is the maximum. A checkbox is off for 0–63 and on for 64–127. A note turns a checkbox on and off. A number follows a CC only. A colour or vector sets every channel to that one value. MIDI sets the same target as the wheel, so Glide eases the picture. The binds are saved on that shader as `midiBindings`. The Perform header chooses the input port, and that name is saved on the scene as `midiDevice`.
+MIDI bind learns MIDI. Choose it, then move a knob or fader. Esc cancels. With the buttons shown, the M button does the same, and Esc or clicking M again cancels. A badge such as `1:16` is the channel (1–16) and the CC. Right-click M or the badge unbinds it. CC 0 is the minimum and CC 127 is the maximum. A checkbox is off for 0–63 and on for 64–127. A note turns a checkbox on and off. A number follows a CC only. A colour or vector sets every channel to that one value. MIDI sets the same target as the wheel, so Glide eases the picture. The binds are saved on that shader as `midiBindings`. The Perform header chooses the input port, and that name is saved on the scene as `midiDevice`.
 
 #### Color Picker (`"widget":"color"`)
 - **Applicable types:** `vec3`, `vec4`
@@ -569,7 +601,7 @@ void main() {
 
 > **Open question (owner decision):** whether a node gets a real self-feedback buffer, or whether self-feedback stays documented as unsupported (tracked as H4). Until that is decided, do not write shaders that depend on reading their own previous frame.
 
-**Library textures versus node inputs.** A node link on pin N always wins. Without one, the channel uses a texture picked in **Perform ▸ Inputs ▸ Library**, then the default declared on the sampler line (5.4), then the 1×1 black stand-in. Bundled images in `textures/` (noise, blue noise, materials, volume atlases) enter either way: as a declared default or pick, or through an **Image Loader** node. See `TEXTURES.md` sections 1 and 2.
+**Library textures versus node inputs.** A node link on pin N always wins. Without one, the channel uses a texture picked in **Perform ▸ Textures ▸ Library**, then the default declared on the sampler line (5.4), then the 1×1 black stand-in. Bundled images in `textures/` (noise, blue noise, materials, volume atlases) enter either way: as a declared default or pick, or through an **Image Loader** node. See `TEXTURES.md` sections 1 and 2.
 
 ### 5.2 Input Pin Conventions
 Shaders may receive inputs from other nodes via `iChannel1-3` uniforms. Each input pin should be documented in the shader comments. A standard shader gets one pin per declared `iChannelN` (up to four; see 5.4).
@@ -588,7 +620,7 @@ uniform sampler2D iChannel0; // {"widget":"texture","default":"noise/rgba_256","
 ```
 
 - **Keys.** `widget` (`"texture"`, an alias for `default`), `default` (a library id, a path relative to `textures/`, relative to the repo, or absolute), `filter` (`nearest`, `linear`, `mipmap`; default `mipmap`), `wrap` (`repeat`, `clamp`, `mirror`; default `repeat`), `colorspace` (stored but ignored: everything uploads as linear `GL_RGBA8`). Only `iChannel0`–`iChannel3` are read; `u_*` samplers are ignored. A sampler line with no comment still gets a pin. Bad JSON logs a console warning and gives no default.
-- **Which texture a channel uses:** a linked node, then a **Perform ▸ Inputs** library pick (saved as `texture_overrides`), then the declared default, then the 1×1 black stand-in. A missing file logs a warning, shows an orange pin and binds the stand-in.
+- **Which texture a channel uses:** a linked node, then a **Perform ▸ Textures** library pick (saved as `texture_overrides`), then the declared default, then the 1×1 black stand-in. A missing file logs a warning, shows an orange pin and binds the stand-in.
 - **Pins.** A standard shader gets enough pins to reach the highest declared `iChannelN` (1 to 4). Shadertoy mode stays at four and ignores declared defaults.
 - **Companion uniforms** (declare what you read): `uniform vec3 iChannelResolution[4];` and `uniform int iChannelN_active;`.
 - **Keep a procedural fallback.** Detect an empty channel once per pixel in `main()` with `iChannelN_active` (and a `textureSize` check as a harmless fallback) and branch.

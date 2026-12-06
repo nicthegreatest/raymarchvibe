@@ -33,6 +33,8 @@ Scene brief:
 Requirements:
 - Visual sliders only: Quality (int 0-2, maps to step count etc.), palette colours, plus <list e.g.
   Fog, Glow, Exposure, Camera Speed (u_camSpeed), shape controls>. Give every slider min/max.
+- Give every slider and colour uniform a "group" (Colour, Look, Shape, Motion, Camera, Audio, Quality, Debug or Other; SHADERS.md 4.1),
+  then run: python3 tools/tag_slider_groups.py --apply <file> and --check.
 - Add a preview slider "Preview Pulse" (u_previewPulse, 0..1, default 0) so I can judge motion.
 - Leave audio hooks per SHADERS.md section 6: one float per element that could react to music
   (e.g. bubblePulse, ribbonTwist, starSparkle, flash), declared together in an
@@ -70,6 +72,7 @@ Still no audio code. Return the complete file.
 Look at it at default settings, then sweep Preview Pulse 0 → 1 and every slider to its extremes.
 
 - [ ] Compiles in the app with no errors; default view is already good (no slider fiddling needed)
+- [ ] Perform panel sections make sense; `python3 tools/tag_slider_groups.py --check` passes (every slider has a `"group"`)
 - [ ] Stop-and-stare: interesting at first glance and after 30+ seconds; scene evolves
 - [ ] Multiple depth layers / atmosphere; no flat or empty frame areas
 - [ ] Surface detail matches the 9.14 quality reference (`inspiration/quality_ref_cathedral_v2_ornament.png`)
@@ -163,6 +166,7 @@ In this shader, change only the scale/range of hook <name> from <x> to <y> (or i
 ### Checks before handing to Nic
 
 - [ ] `glslangValidator -S frag file.frag` passes
+- [ ] New sliders carry a `"group"`: `python3 tools/tag_slider_groups.py --apply file.frag`, then `--check` passes
 - [ ] Diff touches only: uniforms/helper added, hooks block right-hand sides, Debug View, Preview Pulse removal
 - [ ] With Audio Link off it matches the stage-1 screenshot
 - [ ] Texture detail that reacts to music (grime contrast, scroll amount) goes through a hook (`TEXTURES.md` recipe 7); with Audio Link off the texture look is unchanged
@@ -190,4 +194,6 @@ Details in `AUDIO_REACTIVITY.md` section T.
 1. **Default:** save the finished file as `shaders/templates/<descriptive_name>.frag` and stop. It can be loaded from the app (or with `./RaymarchVibe -load=shaders/templates/<name>.frag`). Shader-only edits need the shader copy step from the README (`cmake -E copy_directory ../shaders shaders` in `build/`).
 2. **Only if Nic explicitly asks** to add it to the *Add Node* menu: add a factory declaration in `include/NodeTemplates.h`, implement it in `src/NodeTemplates.cpp`, and add an `ImGui::MenuItem` in `RenderNodeEditorWindow` (`src/main.cpp`) that calls `CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateMyNewEffect(), popup_pos);`. Ask first: "I have created the shader file. Would you like me to add it to the Add Node menu?"
 
-A shader that needs a library texture declares it as the sampler's default (`TEXTURES.md` 2) and names the texture in its header comment; the user can override it in Perform ▸ Inputs. The shader must still run if the texture is missing.
+Before delivering, run `python3 tools/tag_slider_groups.py --check`: every slider and colour uniform must carry an explicit `"group"` (SHADERS.md 4.1).
+
+A shader that needs a library texture declares it as the sampler's default (`TEXTURES.md` 2) and names the texture in its header comment; the user can override it in Perform ▸ Textures. The shader must still run if the texture is missing.

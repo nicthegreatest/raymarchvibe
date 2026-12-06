@@ -11,22 +11,22 @@ uniform vec4 iAudioBandsAtt;  // Smoothed attack variants
 uniform sampler2D iChannel0;   // Input pin 0 (upstream node; NOT a feedback buffer: the app has none)
 
 // === Creative Controls - SEMANTIC PALETTE NAMES ===
-uniform vec3 PrimaryColor = vec3(0.8, 0.4, 1.0); // {"widget":"color", "palette":true}
-uniform vec3 SecondaryColor = vec3(0.4, 0.8, 1.0); // {"widget":"color", "palette":true}
-uniform vec3 AccentColor = vec3(1.0, 0.8, 0.4); // {"widget":"color", "palette":true}
-uniform vec3 HighlightColor = vec3(1.0, 0.4, 0.8); // {"widget":"color", "palette":true}
+uniform vec3 PrimaryColor = vec3(0.8, 0.4, 1.0); // {"widget":"color", "group":"Colour", "palette":true}
+uniform vec3 SecondaryColor = vec3(0.4, 0.8, 1.0); // {"widget":"color", "group":"Colour", "palette":true}
+uniform vec3 AccentColor = vec3(1.0, 0.8, 0.4); // {"widget":"color", "group":"Colour", "palette":true}
+uniform vec3 HighlightColor = vec3(1.0, 0.4, 0.8); // {"widget":"color", "group":"Colour", "palette":true}
 // Gain x4 for the normalised 0..1 band contract: the old raw means were saturating the star
 // threshold and star-size sites, so the low end of the 4-8x range keeps this from collapsing
-uniform float u_audioSensitivity = 4.0; // {"widget":"slider", "min":0.4, "max":12.0, "step":0.1}
+uniform float u_audioSensitivity = 4.0; // {"widget":"slider", "group":"Audio", "min":0.4, "max":12.0, "step":0.1}
 
 // === PERFORMANCE CONTROLS ===
-uniform int u_maxIters = 50; // {"widget":"slider", "min":10, "max":100, "step":1}
-uniform float u_stepSize = 0.9; // {"widget":"slider", "min":0.1, "max":1.0, "step":0.05}
-uniform float u_maxDist = 50.0; // {"widget":"slider", "min":10.0, "max":100.0, "step":1.0}
-uniform int u_shadowIters = 4; // {"widget":"slider", "min":0, "max":16, "step":1}
-uniform float u_shadowQuality = 8.0; // {"widget":"slider", "min":1.0, "max":32.0, "step":1.0}
-uniform int u_starCount = 10; // {"widget":"slider", "min":0, "max":20, "step":1}
-uniform int u_veinCount = 3; // {"widget":"slider", "min":0, "max":6, "step":1}
+uniform int u_maxIters = 50; // {"widget":"slider", "group":"Quality", "min":10, "max":100, "step":1}
+uniform float u_stepSize = 0.9; // {"widget":"slider", "group":"Quality", "min":0.1, "max":1.0, "step":0.05}
+uniform float u_maxDist = 50.0; // {"widget":"slider", "group":"Quality", "min":10.0, "max":100.0, "step":1.0}
+uniform int u_shadowIters = 4; // {"widget":"slider", "group":"Quality", "min":0, "max":16, "step":1}
+uniform float u_shadowQuality = 8.0; // {"widget":"slider", "group":"Quality", "min":1.0, "max":32.0, "step":1.0}
+uniform int u_starCount = 10; // {"widget":"slider", "group":"Shape", "min":0, "max":20, "step":1}
+uniform int u_veinCount = 3; // {"widget":"slider", "group":"Shape", "min":0, "max":6, "step":1}
 
 // === Constants ===
 const float PI = 3.14159265359;

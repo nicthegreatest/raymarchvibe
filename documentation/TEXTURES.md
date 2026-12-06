@@ -2,7 +2,7 @@
 
 How to use images and procedural lookup tables (noise, blue noise, materials, volumes) in a RaymarchVibe shader: how a texture reaches a shader, the declaration syntax, the bundled library in `textures/`, and ready-to-paste GLSL recipes.
 
-> **Status.** *Shipped (app Phase 1):* declared default textures on `iChannel0`–`iChannel3`, one pin per declared channel, a texture picker in **Perform ▸ Inputs**, `iChannelResolution`, a written `iChannelN_active`, per-texture wrap and filter, a missing-texture warning, and `texture_overrides` in saved scenes. *Still not supported:* cubemaps (`samplerCube`), 3D textures (`sampler3D`), sRGB upload (shaders decode albedo themselves), feedback buffers. Those are marked **PLANNED** below.
+> **Status.** *Shipped (app Phase 1):* declared default textures on `iChannel0`–`iChannel3`, one pin per declared channel, a texture picker in **Perform ▸ Textures**, `iChannelResolution`, a written `iChannelN_active`, per-texture wrap and filter, a missing-texture warning, and `texture_overrides` in saved scenes. *Still not supported:* cubemaps (`samplerCube`), 3D textures (`sampler3D`), sRGB upload (shaders decode albedo themselves), feedback buffers. Those are marked **PLANNED** below.
 
 | Document | Contents |
 |---|---|
@@ -35,15 +35,15 @@ How to use images and procedural lookup tables (noise, blue noise, materials, vo
 For each channel the app picks the first of these that exists:
 
 1. **A linked node.** Any node wired to input pin N (an **Image Loader**, or another effect's output) becomes `iChannelN`. A link always wins.
-2. **A library pick** made in **Perform ▸ Inputs**. Saved in the scene as `texture_overrides`.
+2. **A library pick** made in **Perform ▸ Textures**. Saved in the scene as `texture_overrides`.
 3. **The declared default** on the sampler line (section 2). Standard (`void main()`) shaders only.
 4. **A shared 1×1 black stand-in** (RGBA 0, 0, 0, 255, nearest). A declared sampler never reads an unbound unit.
 
 A **missing default or picked file** logs a warning that names the shader and channel, shows an **orange** warning on that pin, and binds the stand-in.
 
-### 1.2 Perform ▸ Inputs
+### 1.2 Perform ▸ Textures
 
-Select the shader node and open **Perform ▸ Inputs**. Each pin shows `iChannelN` and where its texture comes from: **Default**, **Picked** or **Linked**, or Empty. For each pin:
+Select the shader node and open **Perform ▸ Textures**. Each pin shows `iChannelN` and where its texture comes from: **Default**, **Picked** or **Linked**, or Empty. For each pin:
 
 - **Library** lists the manifest's 2D textures grouped by category (cubemaps and volumes are not offered). Choosing one is a pick: it overrides the default. If `textures/manifest.json` is not found, the list says so.
 - **Clear pick** goes back to the declared default.
@@ -306,7 +306,7 @@ vec4 atlasTrilinear(vec3 q, int S, int COLS, int ROWS) {                 // q in
 // perlin_worley_64: S = 64, COLS = 8, ROWS = 8.   float cloud = atlasTrilinear(p * 64.0, 64, 8, 8).r;
 ```
 
-Declare a default of `volumes/perlin_worley_64` (or pick it in Perform ▸ Inputs) like any 2D image; the picker does not list volumes, so use a declared default or an Image Loader. The channel meanings are in the manifest description.
+Declare a default of `volumes/perlin_worley_64` (or pick it in Perform ▸ Textures) like any 2D image; the picker does not list volumes, so use a declared default or an Image Loader. The channel meanings are in the manifest description.
 
 ### Recipe 7: texture detail as an audio hook
 
@@ -338,7 +338,7 @@ Until then keep the procedural `env()` sky. The library's `cubemaps/studio_softb
 - **Derivatives at the hit** are unreliable in a raymarcher (neighbouring pixels end at different depths and the shading branch is not uniform). Use `textureLod` with the footprint LOD of recipe 5.
 - **sRGB twice.** The app does not decode sRGB, so decode albedo once in the shader. If the app ever uploads sRGB, switch `TEX_SRGB_DECODE` off (section 2).
 - **`textureLod` on a non-mipmap sampler.** Only `"filter":"mipmap"` builds mip levels; a footprint LOD on `nearest` or `linear` quietly reads level 0.
-- **A texture that never loads.** Check the console for the warning, and look for the orange pin in Perform ▸ Inputs. A typo in the id is the usual cause.
+- **A texture that never loads.** Check the console for the warning, and look for the orange pin in Perform ▸ Textures. A typo in the id is the usual cause.
 - **The word `mainImage`** anywhere in a standard shader switches it to Shadertoy mode (1.4).
 - **`iChannelN_active` or `iChannelResolution` undeclared.** The app uploads them but only injects `iResolution` and `iTime`: declare what you read, as `int` and `vec3[4]`.
 - **Texture fetches in loops.** Eight fetches per `lutNoise` call is fine a few times per pixel; do not call it inside `map()` or the 200-step march. Keep the loop bounds constant.
@@ -357,7 +357,7 @@ Until then keep the procedural `env()` sky. The library's `cubemaps/studio_softb
 | `AUDIO_HOOK: gritBoost` | treble raises surface grime contrast | 0 in silence |
 | Debug View **2** | three squares: green = found, orange = fallback | |
 
-**Nothing to wire.** The three declared defaults load by themselves, so the textured look is on from the first frame. Link an Image Loader to a pin, or pick another texture in **Perform ▸ Inputs ▸ Library**, to override a default; **Clear pick** goes back. Empty detection uses `iChannelN_active` first, then a size and black-probe fallback that is harmless (the stand-in is 1×1). Set Debug View to 2 to see what was found: three green squares with the defaults, orange for a channel on its fallback.
+**Nothing to wire.** The three declared defaults load by themselves, so the textured look is on from the first frame. Link an Image Loader to a pin, or pick another texture in **Perform ▸ Textures ▸ Library**, to override a default; **Clear pick** goes back. Empty detection uses `iChannelN_active` first, then a size and black-probe fallback that is harmless (the stand-in is 1×1). Set Debug View to 2 to see what was found: three green squares with the defaults, orange for a channel on its fallback.
 
 **Workflow (`SHADER_WORKFLOW.md`).** Decide textures in **stage 1**: which textures, what the procedural fallback is, and which slot each uses (a checklist is in that file). Stage 3 wires any texture detail through the hooks block like every other effect, and silence must still look exactly like the approved visual pass.
 

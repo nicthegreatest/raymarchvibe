@@ -355,6 +355,7 @@ add_executable(RaymarchVibe
   src/InputOwnership.cpp
   src/PerformLayout.cpp
   src/OutputWindow.cpp
+  src/PerformSliderControls.cpp
   src/SliderGroups.cpp
   src/SliderKeybinds.cpp
   src/SliderGlide.cpp
@@ -513,6 +514,7 @@ add_executable(RaymarchVibeTests
   tests/test_framebuffer_alloc.cpp
   tests/test_perform_layout.cpp
   tests/test_output_window.cpp
+  tests/test_perform_slider_controls.cpp
   tests/test_slider_groups.cpp
   tests/test_slider_keybinds.cpp
   tests/test_slider_glide.cpp
@@ -523,6 +525,7 @@ add_executable(RaymarchVibeTests
   src/InputOwnership.cpp
   src/PerformLayout.cpp
   src/OutputWindow.cpp
+  src/PerformSliderControls.cpp
   src/SliderGroups.cpp
   src/SliderKeybinds.cpp
   src/SliderGlide.cpp

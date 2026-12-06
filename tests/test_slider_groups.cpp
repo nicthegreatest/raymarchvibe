@@ -182,6 +182,74 @@ void LockAndResetHelpers() {
     CHECK(!live.gradientMode);
 }
 
+void NewExplicitGroupsAreCaseInsensitive() {
+    CHECK(ResolveSliderGroup("u_glow", "Glow", "float", false, false, "look") == SliderGroup::Look);
+    CHECK(ResolveSliderGroup("u_glow", "Glow", "float", false, false, "LOOK") == SliderGroup::Look);
+    CHECK(ResolveSliderGroup("u_density", "Density", "float", false, false, "  Shape ") == SliderGroup::Shape);
+    CHECK(ResolveSliderGroup("u_warp", "Warp Speed", "float", false, false, "camera") == SliderGroup::Camera);
+    CHECK(ResolveSliderGroup("u_warp", "Warp Speed", "float", false, false, "CAMERA") == SliderGroup::Camera);
+    CHECK(ResolveSliderGroup("u_steps", "Steps", "int", false, false, "Debug") == SliderGroup::Debug);
+    CHECK(ResolveSliderGroup("u_color", "Color", "vec3", true, true, "look") == SliderGroup::Look);
+}
+
+void OldGroupIndicesStayPutAndDisplayOrderIsSeparate() {
+    CHECK(static_cast<int>(SliderGroup::Colour) == 0);
+    CHECK(static_cast<int>(SliderGroup::Motion) == 1);
+    CHECK(static_cast<int>(SliderGroup::Audio) == 2);
+    CHECK(static_cast<int>(SliderGroup::Quality) == 3);
+    CHECK(static_cast<int>(SliderGroup::Other) == 4);
+    CHECK(static_cast<int>(SliderGroup::Look) == 5);
+    CHECK(static_cast<int>(SliderGroup::Shape) == 6);
+    CHECK(static_cast<int>(SliderGroup::Camera) == 7);
+    CHECK(static_cast<int>(SliderGroup::Debug) == 8);
+    CHECK(kSliderGroupCount == 9);
+    CHECK(kSliderGroupOrder[0] == SliderGroup::Colour);
+    CHECK(kSliderGroupOrder[1] == SliderGroup::Look);
+    CHECK(kSliderGroupOrder[2] == SliderGroup::Shape);
+    CHECK(kSliderGroupOrder[3] == SliderGroup::Motion);
+    CHECK(kSliderGroupOrder[4] == SliderGroup::Camera);
+    CHECK(kSliderGroupOrder[5] == SliderGroup::Audio);
+    CHECK(kSliderGroupOrder[6] == SliderGroup::Quality);
+    CHECK(kSliderGroupOrder[7] == SliderGroup::Debug);
+    CHECK(kSliderGroupOrder[8] == SliderGroup::Other);
+
+    const std::vector<SliderGroup> resolved = {
+        SliderGroup::Other,
+        SliderGroup::Debug,
+        SliderGroup::Quality,
+        SliderGroup::Audio,
+        SliderGroup::Camera,
+        SliderGroup::Motion,
+        SliderGroup::Shape,
+        SliderGroup::Look,
+        SliderGroup::Colour
+    };
+    const std::vector<SliderGroup> shown = GroupsWithMembers(resolved);
+    CHECK(shown.size() == 9);
+    CHECK(shown[0] == SliderGroup::Colour);
+    CHECK(shown[1] == SliderGroup::Look);
+    CHECK(shown[2] == SliderGroup::Shape);
+    CHECK(shown[3] == SliderGroup::Motion);
+    CHECK(shown[4] == SliderGroup::Camera);
+    CHECK(shown[5] == SliderGroup::Audio);
+    CHECK(shown[6] == SliderGroup::Quality);
+    CHECK(shown[7] == SliderGroup::Debug);
+    CHECK(shown[8] == SliderGroup::Other);
+}
+
+void ConservativeCameraAndDebugHeuristic() {
+    CHECK(ResolveSliderGroup("u_camSpeed", "Cam Speed", "float", false, false, "") == SliderGroup::Camera);
+    CHECK(ResolveSliderGroup("u_camHeight", "Height", "float", false, false, "") == SliderGroup::Camera);
+    CHECK(ResolveSliderGroup("u_cameraAngle", "Angle", "float", false, false, "") == SliderGroup::Camera);
+    CHECK(ResolveSliderGroup("u_fov", "FOV", "float", false, false, "") == SliderGroup::Camera);
+    CHECK(ResolveSliderGroup("u_zoom", "Zoom", "float", false, false, "") == SliderGroup::Motion);
+    CHECK(ResolveSliderGroup("u_campaign", "Campaign", "float", false, false, "") == SliderGroup::Other);
+    CHECK(ResolveSliderGroup("u_debugView", "Debug View", "int", false, false, "") == SliderGroup::Debug);
+    CHECK(ResolveSliderGroup("showNormals", "Show Normals", "bool", false, false, "") == SliderGroup::Debug);
+    CHECK(ResolveSliderGroup("u_density", "Lattice Density", "float", false, false, "") == SliderGroup::Other);
+    CHECK(ResolveSliderGroup("u_glow", "Glow", "float", false, false, "") == SliderGroup::Colour);
+}
+
 } // namespace
 
 void TestSliderGroups() {
@@ -190,6 +258,9 @@ void TestSliderGroups() {
     HeuristicGroups();
     PrecedenceIsColourThenAudioThenMotionThenQuality();
     EmptyGroupsAreHiddenAndOrderIsKept();
+    NewExplicitGroupsAreCaseInsensitive();
+    OldGroupIndicesStayPutAndDisplayOrderIsSeparate();
+    ConservativeCameraAndDebugHeuristic();
     FloatNudgeUsesOnePercentAndClamps();
     IntNudgeStepsByOneOrTen();
     VecComponentsAndBool();

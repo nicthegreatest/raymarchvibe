@@ -22,28 +22,28 @@ uniform float iTime;
 uniform vec4 iAudioBandsAtt;
 
 // Primary generates the harmony. The other three sync along its gradient.
-uniform vec3 PrimaryColor = vec3(0.62, 0.22, 0.95); // {"widget":"color", "palette":true, "label":"Primary Color"}
-uniform vec3 SecondaryColor = vec3(0.15, 0.75, 0.82); // {"widget":"color", "palette":true, "label":"Secondary Color"}
-uniform vec3 AccentColor = vec3(0.95, 0.35, 0.55); // {"widget":"color", "palette":true, "label":"Accent Color"}
-uniform vec3 HighlightColor = vec3(1.0, 0.84, 0.45); // {"widget":"color", "palette":true, "label":"Highlight Color"}
+uniform vec3 PrimaryColor = vec3(0.62, 0.22, 0.95); // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Color"}
+uniform vec3 SecondaryColor = vec3(0.15, 0.75, 0.82); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
+uniform vec3 AccentColor = vec3(0.95, 0.35, 0.55); // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
+uniform vec3 HighlightColor = vec3(1.0, 0.84, 0.45); // {"widget":"color", "group":"Colour", "palette":true, "label":"Highlight Color"}
 
-uniform float u_speed = 0.65; // {"widget":"slider", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Speed"}
+uniform float u_speed = 0.65; // {"widget":"slider", "group":"Motion", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Speed"}
 // u_speed is read by the app itself: it scales the clock that drives iTime.
-uniform float u_drift = 1.0; // {"widget":"slider", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Drift"}
-uniform float u_packing = 1.82; // {"widget":"slider", "min":1.35, "max":2.75, "step":0.01, "smooth":true, "label":"Packing"}
-uniform int u_recursion = 11; // {"widget":"slider", "min":6, "max":14, "step":1, "label":"Recursion"}
-uniform float u_body = 0.008; // {"widget":"slider", "min":0.0, "max":0.06, "step":0.001, "smooth":true, "label":"Body"}
-uniform float u_melt = 0.55; // {"widget":"slider", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Melt"}
-uniform float u_glow = 1.25; // {"widget":"slider", "min":0.0, "max":2.5, "step":0.01, "smooth":true, "label":"Glow"}
-uniform float u_network = 1.15; // {"widget":"slider", "min":0.0, "max":2.5, "step":0.01, "smooth":true, "label":"Network"}
-uniform float u_sun = 1.25; // {"widget":"slider", "min":0.0, "max":3.0, "step":0.01, "smooth":true, "label":"Sun"}
-uniform float u_iridescence = 0.9; // {"widget":"slider", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Iridescence"}
-uniform float u_exposure = 1.0; // {"widget":"slider", "min":0.3, "max":2.0, "step":0.01, "smooth":true, "label":"Exposure"}
-uniform float u_fog = 0.05; // {"widget":"slider", "min":0.0, "max":0.25, "step":0.001, "smooth":true, "label":"Fog"}
-uniform float u_audio = 1.0; // {"widget":"slider", "min":0.0, "max":2.0, "step":0.01, "label":"Audio Reactivity"}
-uniform float u_audioSmooth = 1.5; // {"widget":"slider", "min":1.0, "max":4.0, "step":0.1, "label":"Audio Punch"}
-uniform float u_audioSens = 0.0; // {"widget":"slider", "min":-3.0, "max":3.0, "step":0.05, "smooth":true, "label":"Audio Sensitivity (octaves)"}
-uniform float u_rayDetail = 1.1; // {"widget":"slider", "min":0.5, "max":1.35, "step":0.01, "label":"Ray Detail"}
+uniform float u_drift = 1.0; // {"widget":"slider", "group":"Motion", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Drift"}
+uniform float u_packing = 1.82; // {"widget":"slider", "group":"Shape", "min":1.35, "max":2.75, "step":0.01, "smooth":true, "label":"Packing"}
+uniform int u_recursion = 11; // {"widget":"slider", "group":"Quality", "min":6, "max":14, "step":1, "label":"Recursion"}
+uniform float u_body = 0.008; // {"widget":"slider", "group":"Shape", "min":0.0, "max":0.06, "step":0.001, "smooth":true, "label":"Body"}
+uniform float u_melt = 0.55; // {"widget":"slider", "group":"Motion", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Melt"}
+uniform float u_glow = 1.25; // {"widget":"slider", "group":"Look", "min":0.0, "max":2.5, "step":0.01, "smooth":true, "label":"Glow"}
+uniform float u_network = 1.15; // {"widget":"slider", "group":"Look", "min":0.0, "max":2.5, "step":0.01, "smooth":true, "label":"Network"}
+uniform float u_sun = 1.25; // {"widget":"slider", "group":"Look", "min":0.0, "max":3.0, "step":0.01, "smooth":true, "label":"Sun"}
+uniform float u_iridescence = 0.9; // {"widget":"slider", "group":"Colour", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Iridescence"}
+uniform float u_exposure = 1.0; // {"widget":"slider", "group":"Look", "min":0.3, "max":2.0, "step":0.01, "smooth":true, "label":"Exposure"}
+uniform float u_fog = 0.05; // {"widget":"slider", "group":"Look", "min":0.0, "max":0.25, "step":0.001, "smooth":true, "label":"Fog"}
+uniform float u_audio = 1.0; // {"widget":"slider", "group":"Audio", "min":0.0, "max":2.0, "step":0.01, "label":"Audio Reactivity"}
+uniform float u_audioSmooth = 1.5; // {"widget":"slider", "group":"Audio", "min":1.0, "max":4.0, "step":0.1, "label":"Audio Punch"}
+uniform float u_audioSens = 0.0; // {"widget":"slider", "group":"Audio", "min":-3.0, "max":3.0, "step":0.05, "smooth":true, "label":"Audio Sensitivity (octaves)"}
+uniform float u_rayDetail = 1.1; // {"widget":"slider", "group":"Quality", "min":0.5, "max":1.35, "step":0.01, "label":"Ray Detail"}
 
 const int MAX_ITER = 14;
 const int MAX_STEPS = 108;

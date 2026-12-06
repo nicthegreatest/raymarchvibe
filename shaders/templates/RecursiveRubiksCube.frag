@@ -8,16 +8,16 @@ uniform float iTime;
 uniform sampler2D iChannel0; // Not used, but good practice to include
 
 // --- Creative Parameters ---
-uniform float u_recursion_depth = 5.0; // {"widget":"slider", "min":1.0, "max":8.0, "step":1.0}
-uniform float u_fog_density = 0.3;     // {"widget":"slider", "min":0.0, "max":1.0, "step":0.01}
-uniform vec3 u_fog_color = vec3(0.1, 0.1, 0.15); // {"widget":"color"}
-uniform vec3 u_color_r = vec3(1.0, 0.0, 0.0); // {"widget":"color"}
-uniform vec3 u_color_g = vec3(0.0, 1.0, 0.0); // {"widget":"color"}
-uniform vec3 u_color_b = vec3(0.0, 0.0, 1.0); // {"widget":"color"}
-uniform vec3 u_color_y = vec3(1.0, 1.0, 0.0); // {"widget":"color"}
-uniform vec3 u_color_o = vec3(1.0, 0.5, 0.0); // {"widget":"color"}
-uniform vec3 u_color_w = vec3(1.0, 1.0, 1.0); // {"widget":"color"}
-uniform vec3 u_color_frame = vec3(0.1, 0.1, 0.1); // {"widget":"color"}
+uniform float u_recursion_depth = 5.0; // {"widget":"slider", "group":"Quality", "min":1.0, "max":8.0, "step":1.0}
+uniform float u_fog_density = 0.3;     // {"widget":"slider", "group":"Look", "min":0.0, "max":1.0, "step":0.01}
+uniform vec3 u_fog_color = vec3(0.1, 0.1, 0.15); // {"widget":"color","group":"Colour"}
+uniform vec3 u_color_r = vec3(1.0, 0.0, 0.0); // {"widget":"color","group":"Colour"}
+uniform vec3 u_color_g = vec3(0.0, 1.0, 0.0); // {"widget":"color","group":"Colour"}
+uniform vec3 u_color_b = vec3(0.0, 0.0, 1.0); // {"widget":"color","group":"Colour"}
+uniform vec3 u_color_y = vec3(1.0, 1.0, 0.0); // {"widget":"color","group":"Colour"}
+uniform vec3 u_color_o = vec3(1.0, 0.5, 0.0); // {"widget":"color","group":"Colour"}
+uniform vec3 u_color_w = vec3(1.0, 1.0, 1.0); // {"widget":"color","group":"Colour"}
+uniform vec3 u_color_frame = vec3(0.1, 0.1, 0.1); // {"widget":"color","group":"Colour"}
 
 
 // --- SDF Primitives ---

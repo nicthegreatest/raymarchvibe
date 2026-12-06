@@ -40,29 +40,29 @@ uniform vec4 iAudioBandsAtt;   // snap attack, ~250 ms decay (motion)
 
 // Palette: the first palette control is the Primary; names containing
 // "Secondary"/"Accent" become Sync controls (see SHADERS.md 4.3).
-uniform vec3 u_primaryColor = vec3(1.0, 0.55, 0.18);   // {"widget":"color", "palette":true, "label":"Primary Color"}
-uniform vec3 u_secondaryColor = vec3(0.12, 0.55, 1.0); // {"widget":"color", "palette":true, "label":"Secondary Color"}
-uniform vec3 u_accentColor = vec3(0.95, 0.25, 0.85);   // {"widget":"color", "palette":true, "label":"Accent Color"}
+uniform vec3 u_primaryColor = vec3(1.0, 0.55, 0.18);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Color"}
+uniform vec3 u_secondaryColor = vec3(0.12, 0.55, 1.0); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
+uniform vec3 u_accentColor = vec3(0.95, 0.25, 0.85);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
-uniform float u_trip = 1.0;           // {"widget":"slider", "label":"Trip Intensity", "min":0.0, "max":2.0, "smooth":true}
-uniform int   u_dots = 12;            // {"widget":"slider", "label":"Dots", "min":2, "max":32}
-uniform int   u_layers = 2;           // {"widget":"slider", "label":"Layers", "min":1, "max":4}
-uniform float u_rollSpeed = 1.0;      // {"widget":"slider", "label":"Roll Speed", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_ringSize = 1.0;       // {"widget":"slider", "label":"Ring Size", "min":0.5, "max":1.4, "smooth":true}
-uniform float u_reveal = 0.0;         // {"widget":"slider", "label":"Reveal (rolling circle)", "min":0.0, "max":1.0, "smooth":true}
-uniform float u_glow = 1.0;           // {"widget":"slider", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_trailLength = 1.0;    // {"widget":"slider", "label":"Trail Length", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_lineOpacity = 0.5;    // {"widget":"slider", "label":"Line Opacity", "min":0.0, "max":1.0, "smooth":true}
-uniform float u_kaleido = 0.0;        // {"widget":"slider", "label":"Kaleidoscope Fold", "min":0.0, "max":1.0, "smooth":true}
-uniform int   u_kaleidoSegments = 6;  // {"widget":"slider", "label":"Kaleidoscope Segments", "min":2, "max":12}
-uniform float u_depth = 1.0;          // {"widget":"slider", "label":"Depth / Parallax", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_audioReact = 1.0;     // {"widget":"slider", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_audioSens = 0.0;      // {"widget":"slider", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
-uniform float u_beatThreshold = 0.45; // {"widget":"slider", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
-uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "label":"Pulse Intensity", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_exposure = 1.0;       // {"widget":"slider", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
-uniform float u_hueCycle = 0.15;      // {"widget":"slider", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true}
-uniform int u_debugView = 0;          // {"widget":"slider", "label":"Debug View (0 off, 1 meters)", "min":0, "max":1}
+uniform float u_trip = 1.0;           // {"widget":"slider", "group":"Audio", "label":"Trip Intensity", "min":0.0, "max":2.0, "smooth":true}
+uniform int   u_dots = 12;            // {"widget":"slider", "group":"Shape", "label":"Dots", "min":2, "max":32}
+uniform int   u_layers = 2;           // {"widget":"slider", "group":"Shape", "label":"Layers", "min":1, "max":4}
+uniform float u_rollSpeed = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Roll Speed", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_ringSize = 1.0;       // {"widget":"slider", "group":"Shape", "label":"Ring Size", "min":0.5, "max":1.4, "smooth":true}
+uniform float u_reveal = 0.0;         // {"widget":"slider", "group":"Shape", "label":"Reveal (rolling circle)", "min":0.0, "max":1.0, "smooth":true}
+uniform float u_glow = 1.0;           // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_trailLength = 1.0;    // {"widget":"slider", "group":"Look", "label":"Trail Length", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_lineOpacity = 0.5;    // {"widget":"slider", "group":"Look", "label":"Line Opacity", "min":0.0, "max":1.0, "smooth":true}
+uniform float u_kaleido = 0.0;        // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Fold", "min":0.0, "max":1.0, "smooth":true}
+uniform int   u_kaleidoSegments = 6;  // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Segments", "min":2, "max":12}
+uniform float u_depth = 1.0;          // {"widget":"slider", "group":"Shape", "label":"Depth / Parallax", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_audioReact = 1.0;     // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_audioSens = 0.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
+uniform float u_beatThreshold = 0.45; // {"widget":"slider", "group":"Audio", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
+uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "group":"Audio", "label":"Pulse Intensity", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_exposure = 1.0;       // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
+uniform float u_hueCycle = 0.15;      // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true}
+uniform int u_debugView = 0;          // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters)", "min":0, "max":1}
 
 const float PI  = 3.14159265;
 const float TAU = 6.2831853;

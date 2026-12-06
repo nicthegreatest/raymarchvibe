@@ -20,6 +20,7 @@ void TestTransitionCache();
 void TestFramebufferAlloc();
 void TestPerformLayout();
 void TestOutputWindow();
+void TestPerformSliderControls();
 void TestSliderGroups();
 void TestSliderKeybinds();
 void TestSliderGlide();
@@ -46,6 +47,7 @@ int main() {
     TestFramebufferAlloc();
     TestPerformLayout();
     TestOutputWindow();
+    TestPerformSliderControls();
     TestSliderGroups();
     TestSliderKeybinds();
     TestSliderGlide();

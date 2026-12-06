@@ -78,6 +78,17 @@ std::string FormatNoteBadge(int channel, int note) {
     return std::to_string(channel) + ":N" + std::to_string(note);
 }
 
+std::string FormatLastMidiMessage(const MidiEvent& event) {
+    const char* kind = "CC ";
+    if (event.kind == MidiEventKind::NoteOn)
+        kind = "Note ";
+    else if (event.kind == MidiEventKind::NoteOff)
+        kind = "Note off ";
+    return std::string(kind) + std::to_string(event.number)
+        + "  ch " + std::to_string(event.channel)
+        + "  value " + std::to_string(event.value);
+}
+
 float MapCcToFloat(int cc, float minValue, float maxValue) {
     float low = minValue;
     float high = maxValue;

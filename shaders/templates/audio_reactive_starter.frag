@@ -36,22 +36,22 @@ uniform vec4 iAudioBandsAtt;   // snap attack, ~250 ms decay (motion)
 
 // Palette: the first palette control is the Primary; names containing
 // "Secondary"/"Accent" become Sync controls (see SHADERS.md 4.3).
-uniform vec3 u_primaryColor = vec3(1.0, 0.35, 0.15);   // {"widget":"color", "palette":true, "label":"Primary Color"}
-uniform vec3 u_secondaryColor = vec3(0.15, 0.45, 1.0); // {"widget":"color", "palette":true, "label":"Secondary Color"}
-uniform vec3 u_accentColor = vec3(0.9, 0.2, 1.0);      // {"widget":"color", "palette":true, "label":"Accent Color"}
+uniform vec3 u_primaryColor = vec3(1.0, 0.35, 0.15);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Color"}
+uniform vec3 u_secondaryColor = vec3(0.15, 0.45, 1.0); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
+uniform vec3 u_accentColor = vec3(0.9, 0.2, 1.0);      // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
-uniform float u_trip = 1.0;           // {"widget":"slider", "label":"Trip Intensity", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_camSpeed = 1.0;       // {"widget":"slider", "label":"Camera Speed", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_glow = 1.0;           // {"widget":"slider", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_audioReact = 1.0;     // {"widget":"slider", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_audioSens = 0.0;      // {"widget":"slider", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
-uniform float u_beatThreshold = 0.45; // {"widget":"slider", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
-uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "label":"Pulse Intensity", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_fog = 1.0;            // {"widget":"slider", "label":"Fog", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_exposure = 1.0;       // {"widget":"slider", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
-uniform float u_hueCycle = 0.3;       // {"widget":"slider", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true}
-uniform int u_maxSteps = 120;         // {"widget":"slider", "label":"Max Steps", "min":32, "max":200}
-uniform int u_debugView = 0;          // {"widget":"slider", "label":"Debug View (0 off, 1 meters)", "min":0, "max":1}
+uniform float u_trip = 1.0;           // {"widget":"slider", "group":"Audio", "label":"Trip Intensity", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_camSpeed = 1.0;       // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_glow = 1.0;           // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_audioReact = 1.0;     // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_audioSens = 0.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
+uniform float u_beatThreshold = 0.45; // {"widget":"slider", "group":"Audio", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
+uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "group":"Audio", "label":"Pulse Intensity", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_fog = 1.0;            // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_exposure = 1.0;       // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
+uniform float u_hueCycle = 0.3;       // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true}
+uniform int u_maxSteps = 120;         // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":32, "max":200}
+uniform int u_debugView = 0;          // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters)", "min":0, "max":1}
 
 const float TAU = 6.2831853;
 const int   STEP_CAP = 200;           // loop bound must be constant; u_maxSteps breaks earlier

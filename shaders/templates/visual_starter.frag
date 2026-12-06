@@ -24,19 +24,19 @@ uniform vec2 iResolution;
 uniform float iTime;
 
 // Palette (SHADERS.md 4.3): first palette control is Primary.
-uniform vec3 u_primaryColor = vec3(0.10, 0.75, 1.00);   // {"widget":"color", "palette":true, "label":"Primary Color"}
-uniform vec3 u_secondaryColor = vec3(0.55, 1.00, 0.70); // {"widget":"color", "palette":true, "label":"Secondary Color"}
-uniform vec3 u_accentColor = vec3(1.00, 0.85, 0.40);    // {"widget":"color", "palette":true, "label":"Accent Color"}
+uniform vec3 u_primaryColor = vec3(0.10, 0.75, 1.00);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Color"}
+uniform vec3 u_secondaryColor = vec3(0.55, 1.00, 0.70); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
+uniform vec3 u_accentColor = vec3(1.00, 0.85, 0.40);    // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
-uniform float u_camSpeed = 1.0;       // {"widget":"slider", "label":"Camera Speed", "min":0.0, "max":3.0}
-uniform float u_glow = 1.0;           // {"widget":"slider", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_fog = 1.0;            // {"widget":"slider", "label":"Fog", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_exposure = 1.0;       // {"widget":"slider", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
-uniform int u_quality = 1;            // {"widget":"slider", "label":"Quality (0 low, 1 med, 2 high)", "min":0, "max":2}
+uniform float u_camSpeed = 1.0;       // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0}
+uniform float u_glow = 1.0;           // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_fog = 1.0;            // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_exposure = 1.0;       // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
+uniform int u_quality = 1;            // {"widget":"slider", "group":"Quality", "label":"Quality (0 low, 1 med, 2 high)", "min":0, "max":2}
 
 // Preview-only slider: fakes a 0..1 "music" signal so hook motion can be judged
 // without audio. Removed (or left at 0) in the audio pass.
-uniform float u_previewPulse = 0.0;   // {"widget":"slider", "label":"Preview Pulse", "min":0.0, "max":1.0}
+uniform float u_previewPulse = 0.0;   // {"widget":"slider", "group":"Audio", "label":"Preview Pulse", "min":0.0, "max":1.0}
 
 const float TAU = 6.2831853;
 const int   STEP_CAP = 200;           // constant loop bound

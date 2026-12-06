@@ -4,8 +4,8 @@ out vec4 FragColor;
 uniform sampler2D iChannel0;
 uniform vec2 iResolution;
 
-uniform float u_dither_amount; // {"widget":"slider", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01, "label": "Dither Amount"}
-uniform float u_dither_scale;  // {"widget":"slider", "default": 4.0, "min": 1.0, "max": 16.0, "step": 1.0, "label": "Dither Scale"}
+uniform float u_dither_amount; // {"widget":"slider", "group":"Quality", "default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01, "label": "Dither Amount"}
+uniform float u_dither_scale;  // {"widget":"slider", "group":"Quality", "default": 4.0, "min": 1.0, "max": 16.0, "step": 1.0, "label": "Dither Scale"}
 
 // 4x4 Bayer matrix
 const mat4 bayer4x4 = mat4(

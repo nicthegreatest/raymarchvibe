@@ -2,12 +2,12 @@ uniform float iAudioAmp;
 uniform vec4 iAudioBands; // x:bass, y:mids, z:treble, w:overall; normalised 0..1, clamped, unsmoothed
 
 // UI Controls
-uniform float u_scale = 1.5; // {"label": "Scale", "min": 0.1, "max": 5.0}
-uniform float u_distortion = 0.1; // {"label": "Distortion", "min": 0.0, "max": 2.0}
-uniform float u_audio_reactivity = 1.0; // {"label": "Audio Reactivity", "min": 0.0, "max": 5.0}
-uniform vec3 u_color1 = vec3(1.0, 1.0, 0.0); // {"label": "Face Color"}
-uniform vec3 u_color2 = vec3(1.0, 0.6, 0.0); // {"label": "Glow Color"}
-uniform vec3 u_bgColor = vec3(0.1, 0.0, 0.15); // {"label": "Background"}
+uniform float u_scale = 1.5; // { "group": "Shape", "label": "Scale", "min": 0.1, "max": 5.0}
+uniform float u_distortion = 0.1; // { "group": "Shape", "label": "Distortion", "min": 0.0, "max": 2.0}
+uniform float u_audio_reactivity = 1.0; // { "group": "Audio", "label": "Audio Reactivity", "min": 0.0, "max": 5.0}
+uniform vec3 u_color1 = vec3(1.0, 1.0, 0.0); // {"group": "Colour","label": "Face Color"}
+uniform vec3 u_color2 = vec3(1.0, 0.6, 0.0); // {"group": "Colour","label": "Glow Color"}
+uniform vec3 u_bgColor = vec3(0.1, 0.0, 0.15); // {"group": "Colour","label": "Background"}
 
 // SDF primitives
 float sdCircle(vec2 p, float r) {

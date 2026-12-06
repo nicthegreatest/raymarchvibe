@@ -37,27 +37,27 @@ uniform vec4 iAudioBands;      // raw bands (bass, mids, treble, level)
 uniform vec4 iAudioBandsAtt;   // enveloped bands (attack/decay smoothed)
 
 // --- UI Controls ---
-uniform float u_camAngle = 0.48;     // {"widget":"slider", "label":"Camera Angle (0 skyline, 1 overhead PCB)", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
-uniform float u_camSpeed = 1.0;      // {"widget":"slider", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_camHeight = 1.0;     // {"widget":"slider", "label":"Camera Height", "min":0.5, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_recursion = 2.5;     // {"widget":"slider", "label":"Recursion Detail", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_pulseSpeed = 1.0;    // {"widget":"slider", "label":"Pulse Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_glow = 1.0;          // {"widget":"slider", "label":"Glow", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_metalSheen = 1.0;    // {"widget":"slider", "label":"Metal Sheen", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_fog = 1.0;           // {"widget":"slider", "label":"Fog", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_hueCycle = 0.05;     // {"widget":"slider", "label":"Hue Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
-uniform float u_exposure = 1.0;      // {"widget":"slider", "label":"Exposure", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
-uniform int u_maxSteps = 170;        // {"widget":"slider", "label":"Max Steps", "min":64, "max":260}
-uniform float u_trip = 1.0;           // {"widget":"slider", "label":"Trip Intensity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_audioReact = 1.0;     // {"widget":"slider", "label":"Audio Reactivity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_audioSens = 0.0;      // {"widget":"slider", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_beatThreshold = 0.45; // {"widget":"slider", "label":"Beat Threshold", "min":0.1, "max":0.9, "step":0.01}
-uniform int u_debugView = 0;          // {"widget":"slider", "label":"Debug View (0 off, 1 meters)", "min":0, "max":1}
+uniform float u_camAngle = 0.48;     // {"widget":"slider", "group":"Camera", "label":"Camera Angle (0 skyline, 1 overhead PCB)", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_camSpeed = 1.0;      // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_camHeight = 1.0;     // {"widget":"slider", "group":"Camera", "label":"Camera Height", "min":0.5, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_recursion = 2.5;     // {"widget":"slider", "group":"Quality", "label":"Recursion Detail", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_pulseSpeed = 1.0;    // {"widget":"slider", "group":"Motion", "label":"Pulse Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_glow = 1.0;          // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_metalSheen = 1.0;    // {"widget":"slider", "group":"Look", "label":"Metal Sheen", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_fog = 1.0;           // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_hueCycle = 0.05;     // {"widget":"slider", "group":"Colour", "label":"Hue Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_exposure = 1.0;      // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
+uniform int u_maxSteps = 170;        // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":64, "max":260}
+uniform float u_trip = 1.0;           // {"widget":"slider", "group":"Audio", "label":"Trip Intensity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_audioReact = 1.0;     // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_audioSens = 0.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_beatThreshold = 0.45; // {"widget":"slider", "group":"Audio", "label":"Beat Threshold", "min":0.1, "max":0.9, "step":0.01}
+uniform int u_debugView = 0;          // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters)", "min":0, "max":1}
 
 // Palette (neon data pulses, LEDs, logic bays, atmospheric bounce)
-uniform vec3 u_primaryColor = vec3(0.10, 0.78, 1.00);   // {"widget":"color", "palette":true, "label":"Primary Color"}
-uniform vec3 u_secondaryColor = vec3(1.00, 0.24, 0.62); // {"widget":"color", "palette":true, "label":"Secondary Color"}
-uniform vec3 u_accentColor = vec3(0.62, 1.00, 0.38);    // {"widget":"color", "palette":true, "label":"Accent Color"}
+uniform vec3 u_primaryColor = vec3(0.10, 0.78, 1.00);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Color"}
+uniform vec3 u_secondaryColor = vec3(1.00, 0.24, 0.62); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
+uniform vec3 u_accentColor = vec3(0.62, 1.00, 0.38);    // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 // --- End UI Controls ---
 
 const float PI = 3.14159265359;

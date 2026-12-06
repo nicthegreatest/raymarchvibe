@@ -39,7 +39,7 @@ out vec4 FragColor;
 //   * The JSON on the three sampler lines declares a DEFAULT texture. The app gives
 //     each declared iChannel a pin and binds the default whenever nothing is
 //     linked. Per channel, in order: a node linked to the pin, a pick from
-//     Perform > Inputs > Library, the declared default, a 1x1 black stand-in.
+//     Perform > Textures > Library, the declared default, a 1x1 black stand-in.
 //     Nothing to wire: the three defaults load by themselves.
 //   * "Empty" = iChannelN_active is 0. The app uploads it every frame (1 for a
 //     linked node, a pick or a default; 0 for the stand-in), and iChannelResolution[N]
@@ -60,7 +60,7 @@ uniform vec4 iAudioBands;      // raw, per frame (transients)
 uniform vec4 iAudioBandsAtt;   // snap attack, ~250 ms decay (motion)
 
 // TEXTURES: standard-mode shaders declare their own samplers. The comment names the
-// default texture (library id); a node link or a Perform > Inputs pick overrides it.
+// default texture (library id); a node link or a Perform > Textures pick overrides it.
 uniform sampler2D iChannel0;   // {"widget":"texture","default":"noise/rgba_256","filter":"linear","wrap":"repeat","colorspace":"linear"}
 uniform sampler2D iChannel1;   // {"widget":"texture","default":"materials/rock_tiles_512","filter":"mipmap","wrap":"repeat","colorspace":"srgb"}
 uniform sampler2D iChannel2;   // {"widget":"texture","default":"noise/blue_256","filter":"nearest","wrap":"repeat","colorspace":"linear"}
@@ -71,25 +71,25 @@ uniform int iChannel2_active;
 
 // Palette: the first palette control is the Primary; names containing
 // "Secondary"/"Accent" become Sync controls (see SHADERS.md 4.3).
-uniform vec3 u_primaryColor = vec3(1.0, 0.35, 0.15);   // {"widget":"color", "palette":true, "label":"Primary Color"}
-uniform vec3 u_secondaryColor = vec3(0.15, 0.45, 1.0); // {"widget":"color", "palette":true, "label":"Secondary Color"}
-uniform vec3 u_accentColor = vec3(0.9, 0.2, 1.0);      // {"widget":"color", "palette":true, "label":"Accent Color"}
+uniform vec3 u_primaryColor = vec3(1.0, 0.35, 0.15);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Primary Color"}
+uniform vec3 u_secondaryColor = vec3(0.15, 0.45, 1.0); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
+uniform vec3 u_accentColor = vec3(0.9, 0.2, 1.0);      // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
-uniform float u_trip = 1.0;           // {"widget":"slider", "label":"Trip Intensity", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_camSpeed = 1.0;       // {"widget":"slider", "label":"Camera Speed", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_glow = 1.0;           // {"widget":"slider", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_audioReact = 1.0;     // {"widget":"slider", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_audioSens = 0.0;      // {"widget":"slider", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
-uniform float u_beatThreshold = 0.45; // {"widget":"slider", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
-uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "label":"Pulse Intensity", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_fog = 1.0;            // {"widget":"slider", "label":"Fog", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_exposure = 1.0;       // {"widget":"slider", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
-uniform float u_hueCycle = 0.3;       // {"widget":"slider", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true}
-uniform int u_maxSteps = 120;         // {"widget":"slider", "label":"Max Steps", "min":32, "max":200}
-uniform int u_debugView = 0;          // {"widget":"slider", "label":"Debug View (0 off, 1 audio meters, 2 textures found)", "min":0, "max":2}
-uniform int u_useTex = 1;             // {"widget":"slider", "label":"Material Texture (0 procedural, 1 iChannel1)", "min":0, "max":1}
-uniform float u_texScale = 0.5;       // {"widget":"slider", "label":"Texture Scale (tiles per unit)", "min":0.1, "max":2.0, "smooth":true}
-uniform float u_dither = 1.0;         // {"widget":"slider", "label":"Dither (blue noise, LSB)", "min":0.0, "max":2.0}
+uniform float u_trip = 1.0;           // {"widget":"slider", "group":"Audio", "label":"Trip Intensity", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_camSpeed = 1.0;       // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_glow = 1.0;           // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_audioReact = 1.0;     // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_audioSens = 0.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
+uniform float u_beatThreshold = 0.45; // {"widget":"slider", "group":"Audio", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
+uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "group":"Audio", "label":"Pulse Intensity", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_fog = 1.0;            // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_exposure = 1.0;       // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
+uniform float u_hueCycle = 0.3;       // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true}
+uniform int u_maxSteps = 120;         // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":32, "max":200}
+uniform int u_debugView = 0;          // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 audio meters, 2 textures found)", "min":0, "max":2}
+uniform int u_useTex = 1;             // {"widget":"slider", "group":"Other", "label":"Material Texture (0 procedural, 1 iChannel1)", "min":0, "max":1}
+uniform float u_texScale = 0.5;       // {"widget":"slider", "group":"Shape", "label":"Texture Scale (tiles per unit)", "min":0.1, "max":2.0, "smooth":true}
+uniform float u_dither = 1.0;         // {"widget":"slider", "group":"Quality", "label":"Dither (blue noise, LSB)", "min":0.0, "max":2.0}
 
 const float TAU = 6.2831853;
 const int   STEP_CAP = 200;           // loop bound must be constant; u_maxSteps breaks earlier

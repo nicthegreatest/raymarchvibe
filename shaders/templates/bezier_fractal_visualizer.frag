@@ -12,20 +12,20 @@ uniform float iProgress;
 uniform vec4 iAudioBandsAtt;   // Attack-smoothed audio bands
 
 // --- Advanced UI Controls ---
-uniform float u_complexity = 10.0; // {"widget":"slider", "min":1.0, "max":20.0, "label":"Fractal Complexity"}
-uniform float u_speed = 0.5; // {"widget":"slider", "min":0.0, "max":3.0, "label":"Animation Speed"}
-uniform float u_zoom = 1.2; // {"widget":"slider", "min":0.1, "max":5.0, "label":"Zoom"}
-uniform vec3 u_color1 = vec3(0.1, 0.05, 0.2); // {"widget":"color", "label":"Background Color"}
-uniform vec3 u_color2 = vec3(0.8, 0.3, 0.6); // {"widget":"color", "label":"Primary Curve Color"}
-uniform vec3 u_color3 = vec3(0.2, 0.9, 1.0); // {"widget":"color", "label":"Secondary Curve Color"}
-uniform vec3 u_color4 = vec3(1.0, 0.7, 0.2); // {"widget":"color", "label":"Accent Color"}
-uniform float u_bass_react = 0.8; // {"widget":"slider", "min":0.0, "max":3.0, "label":"Bass Reactivity"}
-uniform float u_mid_react = 0.5; // {"widget":"slider", "min":0.0, "max":2.0, "label":"Mid Reactivity"}
-uniform float u_treble_react = 1.2; // {"widget":"slider", "min":0.0, "max":3.0, "label":"Treble Reactivity"}
-uniform float u_line_width = 0.015; // {"widget":"slider", "min":0.001, "max":0.1, "label":"Line Width"}
-uniform float u_glow_intensity = 1.5; // {"widget":"slider", "min":0.0, "max":3.0, "label":"Glow Intensity"}
-uniform float u_kaleidoscope_segments = 8.0; // {"widget":"slider", "min":3.0, "max":16.0, "label":"Kaleidoscope"}
-uniform float u_iridescence = 0.7; // {"widget":"slider", "min":0.0, "max":2.0, "label":"Iridescence"}
+uniform float u_complexity = 10.0; // {"widget":"slider", "group":"Shape", "min":1.0, "max":20.0, "label":"Fractal Complexity"}
+uniform float u_speed = 0.5; // {"widget":"slider", "group":"Motion", "min":0.0, "max":3.0, "label":"Animation Speed"}
+uniform float u_zoom = 1.2; // {"widget":"slider", "group":"Camera", "min":0.1, "max":5.0, "label":"Zoom"}
+uniform vec3 u_color1 = vec3(0.1, 0.05, 0.2); // {"widget":"color", "group":"Colour", "label":"Background Color"}
+uniform vec3 u_color2 = vec3(0.8, 0.3, 0.6); // {"widget":"color", "group":"Colour", "label":"Primary Curve Color"}
+uniform vec3 u_color3 = vec3(0.2, 0.9, 1.0); // {"widget":"color", "group":"Colour", "label":"Secondary Curve Color"}
+uniform vec3 u_color4 = vec3(1.0, 0.7, 0.2); // {"widget":"color", "group":"Colour", "label":"Accent Color"}
+uniform float u_bass_react = 0.8; // {"widget":"slider", "group":"Audio", "min":0.0, "max":3.0, "label":"Bass Reactivity"}
+uniform float u_mid_react = 0.5; // {"widget":"slider", "group":"Audio", "min":0.0, "max":2.0, "label":"Mid Reactivity"}
+uniform float u_treble_react = 1.2; // {"widget":"slider", "group":"Audio", "min":0.0, "max":3.0, "label":"Treble Reactivity"}
+uniform float u_line_width = 0.015; // {"widget":"slider", "group":"Shape", "min":0.001, "max":0.1, "label":"Line Width"}
+uniform float u_glow_intensity = 1.5; // {"widget":"slider", "group":"Look", "min":0.0, "max":3.0, "label":"Glow Intensity"}
+uniform float u_kaleidoscope_segments = 8.0; // {"widget":"slider", "group":"Shape", "min":3.0, "max":16.0, "label":"Kaleidoscope"}
+uniform float u_iridescence = 0.7; // {"widget":"slider", "group":"Colour", "min":0.0, "max":2.0, "label":"Iridescence"}
 
 // --- Mathematical Constants ---
 const float PI = 3.14159265359;

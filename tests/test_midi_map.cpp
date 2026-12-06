@@ -378,6 +378,29 @@ void ParsedChannelIsOneToSixteen() {
     CHECK(FormatCcBadge(16, 0) == "16:0");
 }
 
+void LastMessageNamesTheKindAndValue() {
+    MidiEvent cc;
+    cc.kind = MidiEventKind::Cc;
+    cc.channel = 1;
+    cc.number = 16;
+    cc.value = 64;
+    CHECK(FormatLastMidiMessage(cc) == "CC 16  ch 1  value 64");
+
+    MidiEvent note;
+    note.kind = MidiEventKind::NoteOn;
+    note.channel = 2;
+    note.number = 48;
+    note.value = 100;
+    CHECK(FormatLastMidiMessage(note) == "Note 48  ch 2  value 100");
+
+    MidiEvent off;
+    off.kind = MidiEventKind::NoteOff;
+    off.channel = 16;
+    off.number = 48;
+    off.value = 0;
+    CHECK(FormatLastMidiMessage(off) == "Note off 48  ch 16  value 0");
+}
+
 } // namespace
 
 void TestMidiMap() {
@@ -388,4 +411,5 @@ void TestMidiMap() {
     SerializationRoundTripAndBadEntries();
     SceneFieldStaysOptional();
     ParsedChannelIsOneToSixteen();
+    LastMessageNamesTheKindAndValue();
 }

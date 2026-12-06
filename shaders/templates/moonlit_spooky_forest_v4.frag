@@ -32,43 +32,43 @@ uniform vec4 iAudioBands;
 uniform vec4 iAudioBandsAtt;
 
 // Palette: Primary = pumpkin orange, Secondary = night purple, Accent = lime wisps
-uniform vec3 u_primaryColor = vec3(0.30, 0.95, 0.45);   // {"widget":"color", "palette":true, "label":"Toxic Green (Primary)"}
-uniform vec3 u_secondaryColor = vec3(0.10, 0.22, 0.30); // {"widget":"color", "palette":true, "label":"Deep Teal/Purple (Secondary)"}
-uniform vec3 u_accentColor = vec3(1.0, 0.50, 0.10);     // {"widget":"color", "palette":true, "label":"Warm Orange (Accent)"}
+uniform vec3 u_primaryColor = vec3(0.30, 0.95, 0.45);   // {"widget":"color", "group":"Colour", "palette":true, "label":"Toxic Green (Primary)"}
+uniform vec3 u_secondaryColor = vec3(0.10, 0.22, 0.30); // {"widget":"color", "group":"Colour", "palette":true, "label":"Deep Teal/Purple (Secondary)"}
+uniform vec3 u_accentColor = vec3(1.0, 0.50, 0.10);     // {"widget":"color", "group":"Colour", "palette":true, "label":"Warm Orange (Accent)"}
 
-uniform float u_panAmount = 0.6;       // {"widget":"slider", "label":"Pan Amount (0 = static)", "min":0.0, "max":2.5, "smooth":true}
-uniform float u_panSpeed = 0.5;        // {"widget":"slider", "label":"Pan Speed", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_hexTwist = 1.0;        // {"widget":"slider", "label":"Hex / Twist Strength", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_writhe = 1.0;          // {"widget":"slider", "label":"Writhe Amount", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_unease = 1.0;          // {"widget":"slider", "label":"Scene Warp / Unease", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_graveDensity = 0.75;   // {"widget":"slider", "label":"Graveyard Density", "min":0.0, "max":1.0}
-uniform float u_treeDensity = 0.8;     // {"widget":"slider", "label":"Tree Density", "min":0.0, "max":1.0}
-uniform int u_branchDetail = 5;        // {"widget":"slider", "label":"Branch Depth", "min":3, "max":9}
-uniform float u_fogDensity = 1.0;      // {"widget":"slider", "label":"Fog Density", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_godRays = 1.0;         // {"widget":"slider", "label":"God Ray Strength", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_moonSize = 1.0;        // {"widget":"slider", "label":"Moon Size", "min":0.4, "max":2.0, "smooth":true}
-uniform float u_moonGlow = 0.6;        // {"widget":"slider", "label":"Moon Glow", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_shadowSoftness = 0.5;  // {"widget":"slider", "label":"Shadow Softness", "min":0.0, "max":1.0, "smooth":true}
-uniform float u_reflection = 1.0;      // {"widget":"slider", "label":"Reflection Strength", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_pondRipple = 1.0;      // {"widget":"slider", "label":"Pond Ripple", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_pumpkinGlow = 1.0;     // {"widget":"slider", "label":"Pumpkin Glow", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_batAmount = 1.0;       // {"widget":"slider", "label":"Bat Amount", "min":0.0, "max":2.0}
-uniform float u_fireflyAmount = 1.0;   // {"widget":"slider", "label":"Firefly Amount", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_audioReact = 1.0;      // {"widget":"slider", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_audioSens = 0.0;       // {"widget":"slider", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
-uniform float u_beatThreshold = 0.45;  // {"widget":"slider", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
-uniform float u_exposure = 1.0;        // {"widget":"slider", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
-uniform float u_grain = 0.5;           // {"widget":"slider", "label":"Film Grain", "min":0.0, "max":2.0, "smooth":true}
-uniform int u_maxSteps = 160;          // {"widget":"slider", "label":"Max Steps", "min":48, "max":256}
-uniform int u_quality = 1;             // {"widget":"slider", "label":"Quality (0 low, 1 medium, 2 high)", "min":0, "max":2}
-uniform float u_cloudChurn = 1.0;      // {"widget":"slider", "label":"Cloud Churn", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_painterly = 0.6;       // {"widget":"slider", "label":"Painterliness", "min":0.0, "max":1.5, "smooth":true}
-uniform float u_windmillSpeed = 1.0;   // {"widget":"slider", "label":"Windmill Speed", "min":0.0, "max":3.0, "smooth":true}
-uniform float u_windmillPos = 1.8;     // {"widget":"slider", "label":"Windmill Offset", "min":1.0, "max":10.0}
-uniform float u_windmillVis = 1.0;     // {"widget":"slider", "label":"Windmill Visibility (0 hides)", "min":0.0, "max":1.0}
-uniform float u_grassAmount = 0.7;    // {"widget":"slider", "label":"Grass & Reeds", "min":0.0, "max":2.0}
-uniform float u_skyFlash = 1.0;        // {"widget":"slider", "label":"Sky Flash", "min":0.0, "max":2.0, "smooth":true}
-uniform int u_debugView = 0;           // {"widget":"slider", "label":"Debug View (0 off, 1 meters, 2 shadow/AO)", "min":0, "max":2}
+uniform float u_panAmount = 0.6;       // {"widget":"slider", "group":"Camera", "label":"Pan Amount (0 = static)", "min":0.0, "max":2.5, "smooth":true}
+uniform float u_panSpeed = 0.5;        // {"widget":"slider", "group":"Camera", "label":"Pan Speed", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_hexTwist = 1.0;        // {"widget":"slider", "group":"Motion", "label":"Hex / Twist Strength", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_writhe = 1.0;          // {"widget":"slider", "group":"Motion", "label":"Writhe Amount", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_unease = 1.0;          // {"widget":"slider", "group":"Motion", "label":"Scene Warp / Unease", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_graveDensity = 0.75;   // {"widget":"slider", "group":"Shape", "label":"Graveyard Density", "min":0.0, "max":1.0}
+uniform float u_treeDensity = 0.8;     // {"widget":"slider", "group":"Shape", "label":"Tree Density", "min":0.0, "max":1.0}
+uniform int u_branchDetail = 5;        // {"widget":"slider", "group":"Quality", "label":"Branch Depth", "min":3, "max":9}
+uniform float u_fogDensity = 1.0;      // {"widget":"slider", "group":"Look", "label":"Fog Density", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_godRays = 1.0;         // {"widget":"slider", "group":"Look", "label":"God Ray Strength", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_moonSize = 1.0;        // {"widget":"slider", "group":"Shape", "label":"Moon Size", "min":0.4, "max":2.0, "smooth":true}
+uniform float u_moonGlow = 0.6;        // {"widget":"slider", "group":"Look", "label":"Moon Glow", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_shadowSoftness = 0.5;  // {"widget":"slider", "group":"Look", "label":"Shadow Softness", "min":0.0, "max":1.0, "smooth":true}
+uniform float u_reflection = 1.0;      // {"widget":"slider", "group":"Look", "label":"Reflection Strength", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_pondRipple = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Pond Ripple", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_pumpkinGlow = 1.0;     // {"widget":"slider", "group":"Look", "label":"Pumpkin Glow", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_batAmount = 1.0;       // {"widget":"slider", "group":"Shape", "label":"Bat Amount", "min":0.0, "max":2.0}
+uniform float u_fireflyAmount = 1.0;   // {"widget":"slider", "group":"Shape", "label":"Firefly Amount", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_audioReact = 1.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_audioSens = 0.0;       // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
+uniform float u_beatThreshold = 0.45;  // {"widget":"slider", "group":"Audio", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
+uniform float u_exposure = 1.0;        // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
+uniform float u_grain = 0.5;           // {"widget":"slider", "group":"Look", "label":"Film Grain", "min":0.0, "max":2.0, "smooth":true}
+uniform int u_maxSteps = 160;          // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":48, "max":256}
+uniform int u_quality = 1;             // {"widget":"slider", "group":"Quality", "label":"Quality (0 low, 1 medium, 2 high)", "min":0, "max":2}
+uniform float u_cloudChurn = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Cloud Churn", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_painterly = 0.6;       // {"widget":"slider", "group":"Look", "label":"Painterliness", "min":0.0, "max":1.5, "smooth":true}
+uniform float u_windmillSpeed = 1.0;   // {"widget":"slider", "group":"Motion", "label":"Windmill Speed", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_windmillPos = 1.8;     // {"widget":"slider", "group":"Shape", "label":"Windmill Offset", "min":1.0, "max":10.0}
+uniform float u_windmillVis = 1.0;     // {"widget":"slider", "group":"Shape", "label":"Windmill Visibility (0 hides)", "min":0.0, "max":1.0}
+uniform float u_grassAmount = 0.7;    // {"widget":"slider", "group":"Shape", "label":"Grass & Reeds", "min":0.0, "max":2.0}
+uniform float u_skyFlash = 1.0;        // {"widget":"slider", "group":"Look", "label":"Sky Flash", "min":0.0, "max":2.0, "smooth":true}
+uniform int u_debugView = 0;           // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters, 2 shadow/AO)", "min":0, "max":2}
 
 const float PI = 3.14159265;
 const float TAU = 6.2831853;

@@ -1,4 +1,5 @@
 #include "ShaderEffect.h"
+#include "PerformSliderControls.h"
 #include "SliderGlide.h"
 #include "EffectGraph.h"
 #include "EditorSession.h"
@@ -972,7 +973,7 @@ void ShaderEffect::RenderUI() {
         ImGui::Separator();
     }
 
-    if (ImGui::CollapsingHeader("Inputs##EffectInputs")) {
+    if (ImGui::CollapsingHeader("Textures###Inputs##EffectInputs")) {
         const TextureManifest& library = TextureLibrary();
         for (size_t i = 0; i < m_inputs.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
@@ -1029,14 +1030,6 @@ void ShaderEffect::RenderUI() {
     }
 
     RenderParsedUniformsUI();
-
-    if (ImGui::CollapsingHeader("Shader Defines##EffectDefines")) {
-        RenderDefineControlsUI();
-    }
-
-    if (ImGui::CollapsingHeader("Global Constants##EffectConsts")) {
-        RenderConstControlsUI();
-    }
 }
 
 bool ShaderEffect::IsShadertoyMode() const {
@@ -1109,12 +1102,17 @@ float MidiControlsWidth(const std::string& learnCaption, const std::string& badg
     return width;
 }
 
-float ValueRowWidth(float bindWidth, float midiWidth) {
-    const float button = ImGui::GetFrameHeight();
+float ValueRowWidth(bool showButtons, float bindWidth, float midiWidth, float indicatorWidth) {
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
-    // L, R, the key-bind button, the MIDI learn button, and the gaps between them.
-    // midiWidth already includes the badge and the gap in front of it.
-    return std::max(1.0f, ImGui::GetContentRegionAvail().x - 2.0f * button - bindWidth - midiWidth - 4.0f * gap);
+    if (showButtons) {
+        const float button = ImGui::GetFrameHeight();
+        // L, R, the key-bind button, the MIDI learn button, and the gaps between them.
+        // midiWidth already includes the badge and the gap in front of it.
+        return std::max(1.0f, ImGui::GetContentRegionAvail().x - 2.0f * button - bindWidth - midiWidth - 4.0f * gap);
+    }
+    if (indicatorWidth > 0.0f)
+        return std::max(1.0f, ImGui::GetContentRegionAvail().x - indicatorWidth - gap);
+    return std::max(1.0f, ImGui::GetContentRegionAvail().x);
 }
 
 std::string JoinRampNumbers(const float* values, int count) {
@@ -1244,12 +1242,8 @@ void ShaderEffect::ClaimPerformWheel() {
 
 void ShaderEffect::HandleUniformHover(ShaderToyUniformControl& control, bool hovered, int componentIndex) {
     const bool locked = m_sliderLocks.IsLocked(id, control.name);
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        ResetUniformToDeclared(control);
-        if (!locked)
-            ClaimPerformWheel();
-        return;
-    }
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        ImGui::OpenPopup("##sliderMenu");
     if (!hovered || locked)
         return;
 
@@ -1425,6 +1419,70 @@ void ShaderEffect::DrawMidiLearnButton(const ShaderToyUniformControl& control) {
         *s_midiStatus = ClearMidiBinding(control, label);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Right-click to unbind this MIDI control");
+}
+
+SliderControlMarks ShaderEffect::MarksFor(const ShaderToyUniformControl& control) const {
+    SliderControlMarks marks;
+    marks.locked = m_sliderLocks.IsLocked(id, control.name);
+    marks.keyBound = m_keybinds.Find(id, control.name).has_value();
+    marks.midiBound = m_midi.Find(id, control.name).has_value();
+    return marks;
+}
+
+void ShaderEffect::DrawSliderContextMenu(ShaderToyUniformControl& control) {
+    if (!ImGui::BeginPopup("##sliderMenu"))
+        return;
+    const std::string label = control.metadata.value("label", control.name);
+    const bool locked = m_sliderLocks.IsLocked(id, control.name);
+    if (ImGui::MenuItem(locked ? "Unlock" : "Lock"))
+        m_sliderLocks.Toggle(id, control.name);
+    if (ImGui::MenuItem("Reset"))
+        ResetUniformToDeclared(control);
+    if (ImGui::MenuItem("Bind key...")) {
+        if (s_bindSession != nullptr && s_bindStatus != nullptr)
+            *s_bindStatus = s_bindSession->Begin(id, control.name, label);
+    }
+    if (ImGui::MenuItem("MIDI bind...")) {
+        if (s_midiLearn != nullptr && s_midiStatus != nullptr)
+            *s_midiStatus = s_midiLearn->Begin(id, control.name, label);
+    }
+    if (m_midi.Find(id, control.name).has_value()) {
+        if (ImGui::MenuItem("Clear MIDI bind")) {
+            if (s_midiStatus != nullptr)
+                *s_midiStatus = ClearMidiBinding(control, label);
+            else
+                ClearMidiBinding(control, label);
+        }
+    }
+    ImGui::EndPopup();
+}
+
+void ShaderEffect::DrawSliderAccessories(ShaderToyUniformControl& control, bool sameLine) {
+    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    if (ShowPerformSliderControls()) {
+        if (sameLine)
+            ImGui::SameLine(0.0f, gap);
+        DrawLockButton(control.name);
+        ImGui::SameLine(0.0f, gap);
+        DrawResetButton(control);
+        ImGui::SameLine(0.0f, gap);
+        DrawBindButton(control);
+        ImGui::SameLine(0.0f, gap);
+        DrawMidiLearnButton(control);
+    } else {
+        const SliderControlMarks marks = MarksFor(control);
+        const std::string text = SliderControlIndicatorText(marks);
+        if (!text.empty()) {
+            if (sameLine)
+                ImGui::SameLine(0.0f, gap);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextUnformatted(text.c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", SliderControlIndicatorTooltip(marks).c_str());
+        }
+    }
+    DrawSliderContextMenu(control);
 }
 
 void ShaderEffect::SyncKeybindsToControls() {
@@ -1653,8 +1711,10 @@ bool ShaderEffect::EditColorValue(ShaderToyUniformControl& control, const std::s
 
 void ShaderEffect::RenderScalarRow(ShaderToyUniformControl& control) {
     const bool locked = m_sliderLocks.IsLocked(id, control.name);
-    const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
-    const float width = ValueRowWidth(BindControlWidth(BindCaption(control)), MidiControlsWidth(MidiLearnCaption(control), MidiBadgeText(control)));
+    const bool showButtons = ShowPerformSliderControls();
+    const std::string indicator = showButtons ? std::string() : SliderControlIndicatorText(MarksFor(control));
+    const float indicatorWidth = indicator.empty() ? 0.0f : ImGui::CalcTextSize(indicator.c_str()).x;
+    const float width = ValueRowWidth(showButtons, BindControlWidth(BindCaption(control)), MidiControlsWidth(MidiLearnCaption(control), MidiBadgeText(control)), indicatorWidth);
     const std::string valueLabel = WidgetLabel("", "value");
     const float step = control.metadata.value("step", 0.01f);
 
@@ -1701,14 +1761,7 @@ void ShaderEffect::RenderScalarRow(ShaderToyUniformControl& control) {
     }
     HandleUniformHover(control, hovered, component);
 
-    ImGui::SameLine(0.0f, gap);
-    DrawLockButton(control.name);
-    ImGui::SameLine(0.0f, gap);
-    DrawResetButton(control);
-    ImGui::SameLine(0.0f, gap);
-    DrawBindButton(control);
-    ImGui::SameLine(0.0f, gap);
-    DrawMidiLearnButton(control);
+    DrawSliderAccessories(control, true);
 }
 
 void ShaderEffect::RenderOneParsedUniform(ShaderToyUniformControl& control) {
@@ -1756,72 +1809,6 @@ void ShaderEffect::RenderParsedUniformsUI() {
         ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner);
 }
 
-void ShaderEffect::RenderDefineControlsUI() {
-    if (m_defineControls.empty()) {
-        ImGui::TextDisabled(" (No defines detected)");
-        return;
-    }
-    for (size_t i = 0; i < m_defineControls.size(); ++i) {
-        auto& control = m_defineControls[i];
-        ImGui::PushID(control.key.lineIndex);
-        const std::string shown = control.displayLabel.empty() ? control.name : control.displayLabel;
-
-        if (control.hasValue) {
-            const float previousValue = control.floatValue;
-            bool valueChanged = false;
-            if (!control.metadata.is_null() && control.metadata.value("widget", "") == "slider") {
-                const std::string valueLabel = WidgetLabel(shown, "value");
-                float min_val = control.metadata.value("min", 0.0f);
-                float max_val = control.metadata.value("max", 1.0f);
-                valueChanged = ImGui::SliderFloat(valueLabel.c_str(), &control.floatValue, min_val, max_val);
-            } else {
-                const std::string valueLabel = WidgetLabel(shown, "value");
-                valueChanged = ImGui::InputFloat(valueLabel.c_str(), &control.floatValue);
-            }
-
-            if (valueChanged) {
-                const DefineEdit edited = m_shaderParser.UpdateDefineValueInString(m_shaderSourceCode, control.key, control.floatValue);
-                if (edited.stale) {
-                    ParseShaderControls();
-                    FetchUniformLocations();
-                    ImGui::PopID();
-                    return;
-                }
-                if (edited.ok) {
-                    ApplyShaderCode(edited.text);
-                    if (!m_lastApplyCommitted)
-                        control.floatValue = previousValue;
-                    ImGui::PopID();
-                    return;
-                }
-                control.floatValue = previousValue;
-            }
-        } else {
-            bool defineEnabledState = control.isEnabled;
-            const std::string toggleLabel = WidgetLabel(shown, "toggle");
-            if (ImGui::Checkbox(toggleLabel.c_str(), &defineEnabledState)) {
-                const DefineEdit edited = m_shaderParser.ToggleDefineInString(m_shaderSourceCode, control.key, defineEnabledState, control.originalValueString);
-                if (edited.stale) {
-                    ParseShaderControls();
-                    FetchUniformLocations();
-                    ImGui::PopID();
-                    return;
-                }
-                if (edited.ok) {
-                    ApplyShaderCode(edited.text);
-                    ImGui::PopID();
-                    return;
-                }
-            }
-        }
-        ImGui::PopID();
-    }
-}
-
-void ShaderEffect::RenderConstControlsUI() {
-    // Implementation for const controls UI
-}
-
 void ShaderEffect::RenderColorCycleUI() {
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Color Cycling##EffectNativeColorCycle")) {
@@ -1863,22 +1850,17 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
 
     if (!control.isPalette) {
         ImGui::TextWrapped("%s", label.c_str());
-        const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
         const bool locked = m_sliderLocks.IsLocked(id, control.name);
-        const float rowWidth = ValueRowWidth(BindControlWidth(BindCaption(control)), MidiControlsWidth(MidiLearnCaption(control), MidiBadgeText(control)));
+        const bool showButtons = ShowPerformSliderControls();
+        const std::string indicator = showButtons ? std::string() : SliderControlIndicatorText(MarksFor(control));
+        const float indicatorWidth = indicator.empty() ? 0.0f : ImGui::CalcTextSize(indicator.c_str()).x;
+        const float rowWidth = ValueRowWidth(showButtons, BindControlWidth(BindCaption(control)), MidiControlsWidth(MidiLearnCaption(control), MidiBadgeText(control)), indicatorWidth);
         if (locked)
             ImGui::BeginDisabled();
         EditColorValue(control, WidgetLabel("", "color"), components, rowWidth);
         if (locked)
             ImGui::EndDisabled();
-        ImGui::SameLine(0.0f, gap);
-        DrawLockButton(control.name);
-        ImGui::SameLine(0.0f, gap);
-        DrawResetButton(control);
-        ImGui::SameLine(0.0f, gap);
-        DrawBindButton(control);
-        ImGui::SameLine(0.0f, gap);
-        DrawMidiLearnButton(control);
+        DrawSliderAccessories(control, true);
         return;
     }
 
@@ -1889,13 +1871,7 @@ void ShaderEffect::RenderEnhancedColorControl(ShaderToyUniformControl& control, 
     ImGui::PopStyleColor();
     DrawHeaderSwatches(HeaderSwatchColors(control));
     HandleUniformHover(control, ImGui::IsItemHovered(), -1);
-    DrawLockButton(control.name);
-    ImGui::SameLine();
-    DrawResetButton(control);
-    ImGui::SameLine();
-    DrawBindButton(control);
-    ImGui::SameLine();
-    DrawMidiLearnButton(control);
+    DrawSliderAccessories(control, false);
 
     if (expanded) {
         const bool lockBody = m_sliderLocks.IsLocked(id, control.name);

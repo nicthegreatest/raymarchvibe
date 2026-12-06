@@ -8,6 +8,7 @@
 #include "MidiMap.h"
 #include "SliderGroups.h"
 #include "SliderKeybinds.h"
+#include "PerformSliderControls.h"
 #include "ColorPaletteGenerator.h"
 #include "TextureSpec.h"
 #include <array>
@@ -139,6 +140,9 @@ private:
     void DrawResetButton(ShaderToyUniformControl& control);
     void DrawBindButton(const ShaderToyUniformControl& control);
     void DrawMidiLearnButton(const ShaderToyUniformControl& control);
+    void DrawSliderAccessories(ShaderToyUniformControl& control, bool sameLine);
+    void DrawSliderContextMenu(ShaderToyUniformControl& control);
+    SliderControlMarks MarksFor(const ShaderToyUniformControl& control) const;
     std::string BindCaption(const ShaderToyUniformControl& control) const;
     std::string MidiLearnCaption(const ShaderToyUniformControl& control) const;
     std::string MidiBadgeText(const ShaderToyUniformControl& control) const;
@@ -146,8 +150,6 @@ private:
     void SyncKeybindsToControls();
     void SyncMidiBindingsToControls();
     void RebuildPaletteFromBase(ShaderToyUniformControl& control);
-    void RenderDefineControlsUI();
-    void RenderConstControlsUI();
     void RenderColorCycleUI();
     void GetGradientColor(float t, float* outColor);
     void RenderEnhancedColorControl(ShaderToyUniformControl& control, const std::string& label, int components);

@@ -7,15 +7,15 @@ uniform sampler2D iChannel0;
 uniform vec2 iResolution;
 
 // Master Color Controls
-uniform float u_brightness; // {"widget":"slider", "default": 1.0, "min": 0.0, "max": 2.0, "step": 0.01, "label": "Brightness"}
-uniform float u_contrast;   // {"widget":"slider", "default": 1.0, "min": 0.0, "max": 3.0, "step": 0.01, "label": "Contrast"}
-uniform float u_saturation; // {"widget":"slider", "default": 1.0, "min": 0.0, "max": 2.0, "step": 0.01, "label": "Saturation"}
-uniform float u_hue;        // {"widget":"slider", "default": 0.0, "min": -1.0, "max": 1.0, "step": 0.01, "label": "Hue"}
-uniform vec3 u_offset;      // {"widget":"color", "default": [0.0, 0.0, 0.0], "label": "Color Offset"}
-uniform bool u_invert;      // {"widget":"checkbox", "default": false, "label": "Invert"}
+uniform float u_brightness; // {"widget":"slider", "group":"Colour", "default": 1.0, "min": 0.0, "max": 2.0, "step": 0.01, "label": "Brightness"}
+uniform float u_contrast;   // {"widget":"slider", "group":"Colour", "default": 1.0, "min": 0.0, "max": 3.0, "step": 0.01, "label": "Contrast"}
+uniform float u_saturation; // {"widget":"slider", "group":"Colour", "default": 1.0, "min": 0.0, "max": 2.0, "step": 0.01, "label": "Saturation"}
+uniform float u_hue;        // {"widget":"slider", "group":"Colour", "default": 0.0, "min": -1.0, "max": 1.0, "step": 0.01, "label": "Hue"}
+uniform vec3 u_offset;      // {"widget":"color", "group":"Colour", "default": [0.0, 0.0, 0.0], "label": "Color Offset"}
+uniform bool u_invert;      // {"widget":"checkbox", "group":"Colour", "default": false, "label": "Invert"}
 
 #ifdef VIBRANCE_ENABLED
-uniform float u_vibrance;   // {"widget":"slider", "default": 0.0, "min": -2.0, "max": 2.0, "step": 0.01, "label": "Vibrance"}
+uniform float u_vibrance;   // {"widget":"slider", "group":"Colour", "default": 0.0, "min": -2.0, "max": 2.0, "step": 0.01, "label": "Vibrance"}
 #endif
 
 // Function to apply brightness

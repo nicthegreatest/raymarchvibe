@@ -14,42 +14,42 @@ uniform bool iChannel0_active;
 
 // --- Advanced UI Controls ---
 // --- General Visuals ---
-uniform float u_radius = 0.5;          // {"widget":"slider", "min":0.1, "max":2.0, "label":"Radius"}
-uniform int u_bands = 128;              // {"widget":"slider", "min":4, "max":256, "label":"Bands"}
-uniform float u_bar_height = 0.3;      // {"widget":"slider", "min":0.0, "max":1.0, "label":"Bar Height"}
-uniform float u_sensitivity = 3.0;     // {"widget":"slider", "min":0.0, "max":10.0, "label":"Sensitivity"}
-uniform float u_spin_speed = 0.2;      // {"widget":"slider", "min":-2.0, "max":2.0, "label":"Spin Speed"}
-uniform float u_kaleidoscope_segments = 12.0; // {"widget":"slider", "min":3.0, "max":24.0, "label":"Kaleidoscope"}
+uniform float u_radius = 0.5;          // {"widget":"slider", "group":"Shape", "min":0.1, "max":2.0, "label":"Radius"}
+uniform int u_bands = 128;              // {"widget":"slider", "group":"Shape", "min":4, "max":256, "label":"Bands"}
+uniform float u_bar_height = 0.3;      // {"widget":"slider", "group":"Shape", "min":0.0, "max":1.0, "label":"Bar Height"}
+uniform float u_sensitivity = 3.0;     // {"widget":"slider", "group":"Audio", "min":0.0, "max":10.0, "label":"Sensitivity"}
+uniform float u_spin_speed = 0.2;      // {"widget":"slider", "group":"Motion", "min":-2.0, "max":2.0, "label":"Spin Speed"}
+uniform float u_kaleidoscope_segments = 12.0; // {"widget":"slider", "group":"Shape", "min":3.0, "max":24.0, "label":"Kaleidoscope"}
 
 // --- Warping & Distortion ---
-uniform float u_warp_amount = 0.2;     // {"widget":"slider", "min":0.0, "max":1.0, "label":"Warp Amount"}
-uniform float u_distortion_complexity = 1.5; // {"widget":"slider", "min":0.0, "max":3.0, "label":"Distortion Complexity"}
+uniform float u_warp_amount = 0.2;     // {"widget":"slider", "group":"Motion", "min":0.0, "max":1.0, "label":"Warp Amount"}
+uniform float u_distortion_complexity = 1.5; // {"widget":"slider", "group":"Shape", "min":0.0, "max":3.0, "label":"Distortion Complexity"}
 
 // --- Organic Surface ---
-uniform float u_noise_amount = 0.08;   // {"widget":"slider", "min":0.0, "max":0.5, "label":"Noise Amount"}
-uniform float u_noise_scale = 15.0;    // {"widget":"slider", "min":1.0, "max":50.0, "label":"Noise Scale"}
-uniform float u_organic_deformation = 0.15; // {"widget":"slider", "min":0.0, "max":0.5, "label":"Organic Deformation"}
+uniform float u_noise_amount = 0.08;   // {"widget":"slider", "group":"Shape", "min":0.0, "max":0.5, "label":"Noise Amount"}
+uniform float u_noise_scale = 15.0;    // {"widget":"slider", "group":"Shape", "min":1.0, "max":50.0, "label":"Noise Scale"}
+uniform float u_organic_deformation = 0.15; // {"widget":"slider", "group":"Shape", "min":0.0, "max":0.5, "label":"Organic Deformation"}
 
 // --- Advanced Lighting ---
-uniform vec3 u_light_pos = vec3(0.5, 0.5, 0.5); // {"widget":"slider", "default_x": 0.5, "default_y": 0.5, "default_z": 0.5, "min":-2.0, "max":2.0, "label":"Light Position"}
-uniform vec3 u_light_color = vec3(1.0, 0.9, 0.7); // {"widget":"color", "label":"Light Color"}
-uniform float u_light_intensity = 1.5; // {"widget":"slider", "min":0.0, "max":3.0, "label":"Light Intensity"}
-uniform float u_ambient_strength = 0.3; // {"widget":"slider", "min":0.0, "max":1.0, "label":"Ambient Strength"}
+uniform vec3 u_light_pos = vec3(0.5, 0.5, 0.5); // {"widget":"slider", "group":"Look", "default_x": 0.5, "default_y": 0.5, "default_z": 0.5, "min":-2.0, "max":2.0, "label":"Light Position"}
+uniform vec3 u_light_color = vec3(1.0, 0.9, 0.7); // {"widget":"color", "group":"Colour", "label":"Light Color"}
+uniform float u_light_intensity = 1.5; // {"widget":"slider", "group":"Look", "min":0.0, "max":3.0, "label":"Light Intensity"}
+uniform float u_ambient_strength = 0.3; // {"widget":"slider", "group":"Look", "min":0.0, "max":1.0, "label":"Ambient Strength"}
 
 // --- Glow & Effects ---
-uniform float u_glow_power = 0.6;      // {"widget":"slider", "min":0.0, "max":2.0, "label":"Glow Power"}
-uniform float u_softness = 1.5;        // {"widget":"slider", "min":0.0, "max":5.0, "label":"Edge Softness"}
-uniform float u_iridescence = 0.7;    // {"widget":"slider", "min":0.0, "max":2.0, "label":"Iridescence"}
+uniform float u_glow_power = 0.6;      // {"widget":"slider", "group":"Look", "min":0.0, "max":2.0, "label":"Glow Power"}
+uniform float u_softness = 1.5;        // {"widget":"slider", "group":"Look", "min":0.0, "max":5.0, "label":"Edge Softness"}
+uniform float u_iridescence = 0.7;    // {"widget":"slider", "group":"Colour", "min":0.0, "max":2.0, "label":"Iridescence"}
 
 // --- Organic Motion ---
-uniform float u_oscillation_amount = 0.03; // {"widget":"slider", "min":0.0, "max":0.2, "label":"Organic Motion"}
-uniform float u_oscillation_speed = 1.2;   // {"widget":"slider", "min":0.0, "max":5.0, "label":"Motion Speed"}
-uniform float u_organic_flow = 0.1;    // {"widget":"slider", "min":0.0, "max":0.5, "label":"Organic Flow"}
+uniform float u_oscillation_amount = 0.03; // {"widget":"slider", "group":"Motion", "min":0.0, "max":0.2, "label":"Organic Motion"}
+uniform float u_oscillation_speed = 1.2;   // {"widget":"slider", "group":"Motion", "min":0.0, "max":5.0, "label":"Motion Speed"}
+uniform float u_organic_flow = 0.1;    // {"widget":"slider", "group":"Motion", "min":0.0, "max":0.5, "label":"Organic Flow"}
 
 // --- Advanced Color Palette ---
-uniform vec3 u_color_start = vec3(0.1, 0.8, 1.0); // {"widget":"color", "label":"Gradient Start"}
-uniform vec3 u_color_end = vec3(0.8, 0.1, 1.0);   // {"widget":"color", "label":"Gradient End"}
-uniform float u_band_color_mix = 0.6; // {"widget":"slider", "min":0.0, "max":1.0, "label":"Band Color Mix"}
+uniform vec3 u_color_start = vec3(0.1, 0.8, 1.0); // {"widget":"color", "group":"Colour", "label":"Gradient Start"}
+uniform vec3 u_color_end = vec3(0.8, 0.1, 1.0);   // {"widget":"color", "group":"Colour", "label":"Gradient End"}
+uniform float u_band_color_mix = 0.6; // {"widget":"slider", "group":"Colour", "min":0.0, "max":1.0, "label":"Band Color Mix"}
 
 // --- Advanced Audio Reactivity ---
 // Identifiers below are legacy names from the old bass/low-mid/high-mid/treble split; the current
@@ -60,21 +60,21 @@ uniform float u_band_color_mix = 0.6; // {"widget":"slider", "min":0.0, "max":1.
 //   u_high_mid_* -> .z treble          "Treble ..."
 //   u_treble_*   -> .w overall energy  "Overall Energy ..."
 // u_treble_boost also scales the global `treble` term in main() (legacy double use).
-uniform vec3 u_color_bass = vec3(1.0, 0.2, 0.2); // {"widget":"color", "label":"Color Bass"}
-uniform float u_bass_boost = 2.0;      // {"widget":"slider", "min":0.0, "max":5.0, "label":"Bass Boost"}
+uniform vec3 u_color_bass = vec3(1.0, 0.2, 0.2); // {"widget":"color", "group":"Colour", "label":"Color Bass"}
+uniform float u_bass_boost = 2.0;      // {"widget":"slider", "group":"Audio", "min":0.0, "max":5.0, "label":"Bass Boost"}
 
-uniform vec3 u_color_low_mid = vec3(1.0, 0.8, 0.2); // {"widget":"color", "label":"Color Low-Mid"}
-uniform float u_low_mid_boost = 2.5;   // {"widget":"slider", "min":0.0, "max":5.0, "label":"Low-Mid Boost"}
+uniform vec3 u_color_low_mid = vec3(1.0, 0.8, 0.2); // {"widget":"color", "group":"Colour", "label":"Color Low-Mid"}
+uniform float u_low_mid_boost = 2.5;   // {"widget":"slider", "group":"Audio", "min":0.0, "max":5.0, "label":"Low-Mid Boost"}
 
-uniform vec3 u_color_high_mid = vec3(0.2, 1.0, 0.2); // {"widget":"color", "label":"Color Treble"}
-uniform float u_high_mid_boost = 5.0;  // {"widget":"slider", "min":0.0, "max":10.0, "label":"Treble Boost"}
+uniform vec3 u_color_high_mid = vec3(0.2, 1.0, 0.2); // {"widget":"color", "group":"Colour", "label":"Color Treble"}
+uniform float u_high_mid_boost = 5.0;  // {"widget":"slider", "group":"Audio", "min":0.0, "max":10.0, "label":"Treble Boost"}
 
-uniform vec3 u_color_treble = vec3(0.2, 0.8, 1.0); // {"widget":"color", "label":"Color Overall Energy"}
-uniform float u_treble_boost = 8.0;    // {"widget":"slider", "min":0.0, "max":10.0, "label":"Overall Energy Boost"}
+uniform vec3 u_color_treble = vec3(0.2, 0.8, 1.0); // {"widget":"color", "group":"Colour", "label":"Color Overall Energy"}
+uniform float u_treble_boost = 8.0;    // {"widget":"slider", "group":"Audio", "min":0.0, "max":10.0, "label":"Overall Energy Boost"}
 
 // --- Composition ---
-uniform bool u_composite_over = true; // {"label":"Composite Over Input", "default":true}
-uniform float u_fade_amount = 0.1;   // {"widget":"slider", "min":0.0, "max":1.0, "label":"Fade Amount"}
+uniform bool u_composite_over = true; // { "group":"Other", "label":"Composite Over Input", "default":true}
+uniform float u_fade_amount = 0.1;   // {"widget":"slider", "group":"Look", "min":0.0, "max":1.0, "label":"Fade Amount"}
 
 // --- Mathematical Constants ---
 const float PI = 3.14159265359;

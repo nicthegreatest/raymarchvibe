@@ -9,16 +9,16 @@ uniform vec4 iAudioBandsAtt;   // Attack-smoothed audio bands (x:bass, y:mids, z
 uniform sampler2D iChannel0;
 
 // --- AI Finesse Parameters ---
-uniform vec3 u_primaryColor = vec3(0.0, 0.0, 0.1);      // {"widget":"color", "palette":true, "label":"Deep Space"}
-uniform vec3 u_accentColor = vec3(0.0, 1.0, 1.0);       // {"widget":"color", "palette":true, "label":"Plasma Color"}
-uniform vec3 u_objectColor = vec3(1.0, 0.0, 0.5);       // {"widget":"color", "palette":true, "label":"Core Color"}
-uniform float u_timeSpeed = 0.5;                        // {"widget":"slider", "min": 0.0, "max": 2.0, "label": "Warp Speed"}
-uniform float u_detail = 1.0;                           // {"widget":"slider", "min": 0.1, "max": 3.0, "label": "Lattice Density"}
-uniform float u_bloom = 0.4;                            // {"widget":"slider", "min": 0.0, "max": 1.0, "label": "Glow Intensity"}
+uniform vec3 u_primaryColor = vec3(0.0, 0.0, 0.1);      // {"widget":"color", "group":"Colour", "palette":true, "label":"Deep Space"}
+uniform vec3 u_accentColor = vec3(0.0, 1.0, 1.0);       // {"widget":"color", "group":"Colour", "palette":true, "label":"Plasma Color"}
+uniform vec3 u_objectColor = vec3(1.0, 0.0, 0.5);       // {"widget":"color", "group":"Colour", "palette":true, "label":"Core Color"}
+uniform float u_timeSpeed = 0.5;                        // {"widget":"slider", "group":"Motion", "min": 0.0, "max": 2.0, "label": "Warp Speed"}
+uniform float u_detail = 1.0;                           // {"widget":"slider", "group":"Quality", "min": 0.1, "max": 3.0, "label": "Lattice Density"}
+uniform float u_bloom = 0.4;                            // {"widget":"slider", "group":"Look", "min": 0.0, "max": 1.0, "label": "Glow Intensity"}
 // Deliberately minimal x4 retune (normalised 0..1 bands only); per-component retuning of this
 // shader is an owner-pending question, so the shared gain is the only thing changed here.
-uniform float u_audioReact = 4.0;                       // {"widget":"slider", "min": 0.0, "max": 8.0, "label": "Audio Pulse"}
-uniform int u_iterations = 60;                          // {"widget":"slider", "min": 20, "max": 100, "label":"Ray Steps"}
+uniform float u_audioReact = 4.0;                       // {"widget":"slider", "group":"Audio", "min": 0.0, "max": 8.0, "label": "Audio Pulse"}
+uniform int u_iterations = 60;                          // {"widget":"slider", "group":"Quality", "min": 20, "max": 100, "label":"Ray Steps"}
 
 // --- Constants ---
 const float PI = 3.14159265359;

@@ -96,6 +96,18 @@ bool MatchesQuality(const std::string& nameLower, const std::string& labelLower,
     return HasToken(tokens, "lod");
 }
 
+bool MatchesCamera(const std::string& nameLower, const std::string& labelLower, const std::vector<std::string>& tokens) {
+    if (ContainsAny(nameLower, labelLower, {"camera", "fov"}))
+        return true;
+    return HasToken(tokens, "cam");
+}
+
+bool MatchesDebug(const std::string& nameLower, const std::string& labelLower, const std::vector<std::string>& tokens) {
+    if (ContainsAny(nameLower, labelLower, {"debug", "shownormal", "show_normal"}))
+        return true;
+    return HasToken(tokens, "show") && HasAnyToken(tokens, {"normal", "normals"});
+}
+
 bool KnownGroup(const std::string& text, SliderGroup& out) {
     if (text == "colour" || text == "color") {
         out = SliderGroup::Colour;
@@ -115,6 +127,22 @@ bool KnownGroup(const std::string& text, SliderGroup& out) {
     }
     if (text == "other") {
         out = SliderGroup::Other;
+        return true;
+    }
+    if (text == "look") {
+        out = SliderGroup::Look;
+        return true;
+    }
+    if (text == "shape") {
+        out = SliderGroup::Shape;
+        return true;
+    }
+    if (text == "camera") {
+        out = SliderGroup::Camera;
+        return true;
+    }
+    if (text == "debug") {
+        out = SliderGroup::Debug;
         return true;
     }
     return false;
@@ -142,6 +170,14 @@ const char* SliderGroupLabel(SliderGroup group) {
         return "Quality";
     case SliderGroup::Other:
         return "Other";
+    case SliderGroup::Look:
+        return "Look";
+    case SliderGroup::Shape:
+        return "Shape";
+    case SliderGroup::Camera:
+        return "Camera";
+    case SliderGroup::Debug:
+        return "Debug";
     }
     return "Other";
 }
@@ -162,12 +198,18 @@ SliderGroup ResolveSliderGroup(const std::string& name, const std::string& label
     const std::vector<std::string> labelTokens = Tokens(label);
     tokens.insert(tokens.end(), labelTokens.begin(), labelTokens.end());
 
-    // Colour, then Audio, then Motion, then Quality. Display order is different:
-    // Motion is shown before Audio, but an audio word wins a clash with a motion word.
+    // Colour, then Debug, then Audio, then Camera, then Motion, then Quality.
+    // Display order is different. An audio word still wins a clash with a motion word.
+    // Camera beats Motion so camSpeed is Camera, not Motion. Look and Shape are
+    // assigned only by the explicit "group" key.
     if (MatchesColour(nameLower, labelLower))
         return SliderGroup::Colour;
+    if (MatchesDebug(nameLower, labelLower, tokens))
+        return SliderGroup::Debug;
     if (MatchesAudio(nameLower, labelLower, tokens))
         return SliderGroup::Audio;
+    if (MatchesCamera(nameLower, labelLower, tokens))
+        return SliderGroup::Camera;
     if (MatchesMotion(nameLower, labelLower, tokens))
         return SliderGroup::Motion;
     if (MatchesQuality(nameLower, labelLower, tokens))

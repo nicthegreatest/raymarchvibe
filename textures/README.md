@@ -75,7 +75,7 @@ uniform sampler2D iChannel0; // {"widget":"texture","default":"noise/rgba_256","
   or `mirror` (default `repeat`). `colorspace` is stored but ignored.
 * Only `iChannel0`-`iChannel3` are read; `u_*` samplers are ignored. Each manifest entry has a ready-to-paste
   `uniform_example`: rename its uniform to `iChannelN`.
-* Per channel the app uses a linked node, then a pick from **Perform > Inputs > Library**, then the declared default,
+* Per channel the app uses a linked node, then a pick from **Perform > Textures > Library**, then the declared default,
   then a 1x1 black stand-in. A missing file warns and shows an orange pin.
 * To use your own image, add an **Image Loader** node (it has Wrap and Filter controls) and link it to the pin.
 * Pictures upload as plain linear RGBA8 (1-3 channel files expand to RGBA, read them with `.r`), flipped vertically.

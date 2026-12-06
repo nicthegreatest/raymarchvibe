@@ -7,32 +7,42 @@
 #include <string>
 #include <vector>
 
-// Shown in this order. Empty groups are omitted. This is not the match order.
+// Display order lives in kSliderGroupOrder. Empty groups are omitted.
+// Enum values were appended so older numeric indices stay put.
 enum class SliderGroup {
     Colour = 0,
     Motion = 1,
     Audio = 2,
     Quality = 3,
-    Other = 4
+    Other = 4,
+    Look = 5,
+    Shape = 6,
+    Camera = 7,
+    Debug = 8
 };
 
 inline constexpr SliderGroup kSliderGroupOrder[] = {
     SliderGroup::Colour,
+    SliderGroup::Look,
+    SliderGroup::Shape,
     SliderGroup::Motion,
+    SliderGroup::Camera,
     SliderGroup::Audio,
     SliderGroup::Quality,
+    SliderGroup::Debug,
     SliderGroup::Other
 };
-inline constexpr int kSliderGroupCount = 5;
+inline constexpr int kSliderGroupCount = 9;
 
 const char* SliderGroupLabel(SliderGroup group);
 
 // `explicitGroup` is the optional "group" string from the uniform comment.
-// A recognised name wins: Colour/Color, Motion, Audio, Quality, Other
-// (case-insensitive, surrounding spaces ignored). Anything else, including
-// an empty string, falls through to the heuristic.
+// A recognised name wins: Colour/Color, Look, Shape, Motion, Camera, Audio,
+// Quality, Debug, Other (case-insensitive, surrounding spaces ignored).
+// Anything else, including an empty string, falls through to the heuristic.
 //
-// Heuristic precedence is Colour, then Audio, then Motion, then Quality, then Other.
+// Heuristic precedence is Colour, then Debug, then Audio, then Camera, then
+// Motion, then Quality, then Other. Look and Shape are explicit-only.
 // `isColor` or `isPalette` is Colour. Otherwise the name and the label are
 // matched case-insensitively. `glslType` is accepted and does not affect the group.
 //
@@ -40,13 +50,16 @@ const char* SliderGroupLabel(SliderGroup group);
 // audio, bass, pulse, beat, fft, treble, volume, react, amplitude,
 // speed, warp, rotate (also matches rotation), zoom, spin, orbit, twist, flow,
 // scroll, frequency, iteration (also matches iterations), steps, quality, detail,
-// epsilon, sample (also matches samples), march (also matches raymarch).
+// epsilon, sample (also matches samples), march (also matches raymarch),
+// camera, fov, debug, shownormal, show_normal.
 //
 // Whole tokens only, split on non-letters and on a lowercase-to-uppercase boundary
 // (so u_time and timeScale match "time", and timeout does not):
-// time, pan, angle, mid, mids, amp, lod.
+// time, pan, angle, mid, mids, amp, lod, cam.
 // "amp" is a whole token so "samples" stays Quality. "angle" is a whole token so
 // "triangle" is not Motion. "mid" is a whole token so "middle" is not Audio.
+// "cam" is a whole token so "campaign" is not Camera. pan and zoom stay Motion.
+// Debug also matches when both "show" and "normal"/"normals" are present.
 // When both Ctrl and Shift are held, Ctrl (coarse) wins. See NudgeModifierFromKeys.
 SliderGroup ResolveSliderGroup(const std::string& name, const std::string& label, const std::string& glslType,
     bool isColor, bool isPalette, const std::string& explicitGroup);

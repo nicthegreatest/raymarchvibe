@@ -52,6 +52,8 @@ std::optional<MidiEvent> ParseMidiBytes(const unsigned char* data, int size);
 std::string FormatCcBadge(int channel, int cc);
 // "1:N48".
 std::string FormatNoteBadge(int channel, int note);
+// "CC 16  ch 1  value 64", "Note 48  ch 1  value 100", or "Note off 48  ch 1  value 0".
+std::string FormatLastMidiMessage(const MidiEvent& event);
 
 // Inverted or non-finite ranges become 0..1 before the map.
 float MapCcToFloat(int cc, float minValue, float maxValue);

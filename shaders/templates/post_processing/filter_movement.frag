@@ -5,9 +5,9 @@ uniform sampler2D iChannel0;
 uniform vec2 iResolution;
 uniform float iTime;
 
-uniform vec2 u_linear_velocity; // {"widget":"slider", "default": [0.0, 0.0], "min": [-0.1, -0.1], "max": [0.1, 0.1], "step": 0.001, "label": "Linear Velocity"}
-uniform float u_twist_amount;    // {"widget":"slider", "default": 0.0, "min": -3.14, "max": 3.14, "step": 0.01, "label": "Twist Amount"}
-uniform float u_warp_amount;     // {"widget":"slider", "default": 0.0, "min": 0.0, "max": 0.1, "step": 0.001, "label": "Warp Amount"}
+uniform vec2 u_linear_velocity; // {"widget":"slider", "group":"Motion", "default": [0.0, 0.0], "min": [-0.1, -0.1], "max": [0.1, 0.1], "step": 0.001, "label": "Linear Velocity"}
+uniform float u_twist_amount;    // {"widget":"slider", "group":"Motion", "default": 0.0, "min": -3.14, "max": 3.14, "step": 0.01, "label": "Twist Amount"}
+uniform float u_warp_amount;     // {"widget":"slider", "group":"Motion", "default": 0.0, "min": 0.0, "max": 0.1, "step": 0.001, "label": "Warp Amount"}
 
 void main()
 {
