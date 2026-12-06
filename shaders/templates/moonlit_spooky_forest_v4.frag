@@ -37,7 +37,8 @@ uniform vec3 u_secondaryColor = vec3(0.10, 0.22, 0.30); // {"widget":"color", "g
 uniform vec3 u_accentColor = vec3(1.0, 0.50, 0.10);     // {"widget":"color", "group":"Colour", "palette":true, "label":"Warm Orange (Accent)"}
 
 uniform float u_panAmount = 0.6;       // {"widget":"slider", "group":"Camera", "label":"Pan Amount (0 = static)", "min":0.0, "max":2.5, "smooth":true}
-uniform float u_panSpeed = 0.5;        // {"widget":"slider", "group":"Camera", "label":"Pan Speed", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_panSpeed = 0.5;        // {"widget":"slider", "group":"Camera", "label":"Pan Speed", "min":0.0, "max":2.0, "smooth":true, "drivesPhase":"u_panPhase"}
+uniform float u_panPhase; // written by the app from u_panSpeed (not a slider)
 uniform float u_hexTwist = 1.0;        // {"widget":"slider", "group":"Motion", "label":"Hex / Twist Strength", "min":0.0, "max":2.0, "smooth":true}
 uniform float u_writhe = 1.0;          // {"widget":"slider", "group":"Motion", "label":"Writhe Amount", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_unease = 1.0;          // {"widget":"slider", "group":"Motion", "label":"Scene Warp / Unease", "min":0.0, "max":3.0, "smooth":true}
@@ -61,9 +62,11 @@ uniform float u_exposure = 1.0;        // {"widget":"slider", "group":"Look", "l
 uniform float u_grain = 0.5;           // {"widget":"slider", "group":"Look", "label":"Film Grain", "min":0.0, "max":2.0, "smooth":true}
 uniform int u_maxSteps = 160;          // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":48, "max":256}
 uniform int u_quality = 1;             // {"widget":"slider", "group":"Quality", "label":"Quality (0 low, 1 medium, 2 high)", "min":0, "max":2}
-uniform float u_cloudChurn = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Cloud Churn", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_cloudChurn = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Cloud Churn", "min":0.0, "max":3.0, "smooth":true, "drivesPhase":"u_cloudChurnPhase"}
+uniform float u_cloudChurnPhase; // written by the app from u_cloudChurn (not a slider)
 uniform float u_painterly = 0.6;       // {"widget":"slider", "group":"Look", "label":"Painterliness", "min":0.0, "max":1.5, "smooth":true}
-uniform float u_windmillSpeed = 1.0;   // {"widget":"slider", "group":"Motion", "label":"Windmill Speed", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_windmillSpeed = 1.0;   // {"widget":"slider", "group":"Motion", "label":"Windmill Speed", "min":0.0, "max":3.0, "smooth":true, "drivesPhase":"u_windmillPhase"}
+uniform float u_windmillPhase; // written by the app from u_windmillSpeed (not a slider)
 uniform float u_windmillPos = 1.8;     // {"widget":"slider", "group":"Shape", "label":"Windmill Offset", "min":1.0, "max":10.0}
 uniform float u_windmillVis = 1.0;     // {"widget":"slider", "group":"Shape", "label":"Windmill Visibility (0 hides)", "min":0.0, "max":1.0}
 uniform float u_grassAmount = 0.7;    // {"widget":"slider", "group":"Shape", "label":"Grass & Reeds", "min":0.0, "max":2.0}
@@ -1176,9 +1179,9 @@ void main() {
     float ws = clamp(u_windmillSpeed, 0.0, 3.0);
     float lvl = 0.5 * (A.Lb + A.Lm);
     float lurch = 0.5 * sin(PI * x) * rmul;
-    g_bladeAng = -ws * (iTime * 0.45 + 0.4 * lvl * rmul + lurch);
+    g_bladeAng = -0.45 * u_windmillPhase - ws * (0.4 * lvl * rmul + lurch);
     // clouds: churn time, bass adds a little (same no-reverse argument)
-    g_cloudT = iTime * 0.08 * clamp(u_cloudChurn, 0.0, 3.0) + 0.06 * A.Lb * rmul * clamp(u_cloudChurn, 0.0, 3.0);
+    g_cloudT = 0.08 * u_cloudChurnPhase + 0.06 * A.Lb * rmul * clamp(u_cloudChurn, 0.0, 3.0);
 
     // ---- moon (bass pulses its glow and size)
     g_moonDir = normalize(vec3(-0.25, 0.36, 1.0));
@@ -1193,7 +1196,7 @@ void main() {
 
     // ---- camera: fixed composed framing, optional slow pan/drift (no forward motion)
     float pa = clamp(u_panAmount, 0.0, 2.5);
-    float pt = iTime * 0.12 * clamp(u_panSpeed, 0.0, 2.0);
+    float pt = 0.12 * u_panPhase;
     vec3 ro = vec3(CAM_XZ.x + pa * sin(pt), 2.4 + 0.12 * pa * sin(pt * 0.7 + 1.0), CAM_XZ.y + 0.3 * pa * sin(pt * 0.5));
     g_ro = ro;
     float mside; vec3 mpos = millAt(30.0, mside);

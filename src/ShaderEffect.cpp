@@ -602,8 +602,76 @@ void ShaderEffect::AdvanceClock(const ShaderClockStep& step) {
         if (control.name == "u_speed")
             speed = control.fValue;
     }
+    // Phases sync to iTime before it steps, so one made mid-run starts level with it.
+    // Each phase then takes the same step at u_speed times its slider's target.
+    const std::vector<ShaderPhaseRate> rates = PhaseRates();
+    m_phases.sync(rates, m_clock.seconds());
+    m_phases.apply(step, static_cast<double>(speed), rates);
     m_clock.apply(step, static_cast<double>(speed));
     m_time = static_cast<float>(m_clock.seconds());
+}
+
+std::vector<ShaderPhaseRate> ShaderEffect::PhaseRates() const {
+    // The slider's target (fValue), as u_speed uses, so Glide is not applied twice.
+    std::vector<ShaderPhaseRate> rates;
+    rates.reserve(m_phaseSlots.size());
+    for (const PhaseSlot& slot : m_phaseSlots) {
+        double rate = 0.0;
+        for (const auto& control : m_shadertoyUniformControls) {
+            if (control.name == slot.decl.driver) {
+                rate = static_cast<double>(control.fValue);
+                break;
+            }
+        }
+        rates.push_back(ShaderPhaseRate{slot.decl.target, rate});
+    }
+    return rates;
+}
+
+void ShaderEffect::RebuildPhaseDrivers() {
+    m_phaseSlots.clear();
+    std::vector<PhaseDriverInput> inputs;
+    inputs.reserve(m_shadertoyUniformControls.size());
+    for (const auto& control : m_shadertoyUniformControls) {
+        PhaseDriverInput input;
+        input.name = control.name;
+        input.glslType = control.glslType;
+        if (control.metadata.is_object() && control.metadata.contains("drivesPhase")) {
+            input.present = true;
+            const auto& value = control.metadata["drivesPhase"];
+            if (value.is_string()) {
+                input.isString = true;
+                input.target = value.get<std::string>();
+            }
+        }
+        inputs.push_back(std::move(input));
+    }
+    const PhaseDriverScan scan = ScanPhaseDrivers(inputs);
+    for (const std::string& warning : scan.warnings)
+        m_uniformWarnings.push_back(warning);
+    if (scan.drivers.empty())
+        return;
+
+    // A phase uniform is written by the app, so it gets no slider, group or bind.
+    // Without a JSON comment it was never a control. With one, it is dropped here,
+    // before defaults, locks and binds are set up from the list.
+    std::vector<ShaderToyUniformControl> kept;
+    kept.reserve(m_shadertoyUniformControls.size());
+    for (auto& control : m_shadertoyUniformControls) {
+        bool isTarget = false;
+        for (const PhaseDriver& driver : scan.drivers) {
+            if (driver.target == control.name)
+                isTarget = true;
+        }
+        if (!isTarget)
+            kept.push_back(std::move(control));
+    }
+    m_shadertoyUniformControls = std::move(kept);
+    for (const PhaseDriver& driver : scan.drivers) {
+        PhaseSlot slot;
+        slot.decl = driver;
+        m_phaseSlots.push_back(slot);
+    }
 }
 
 void ShaderEffect::Update(float currentTime) {
@@ -805,6 +873,19 @@ void ShaderEffect::Render() {
                     glUniform3fv(control.location, 1, source);
             } else if (control.glslType == "bool") {
                 glUniform1i(control.location, control.bValue);
+            }
+        }
+    }
+
+    // drivesPhase targets. The phase is written as iTime is. A target the program does
+    // not declare or keep active has location -1 and is skipped (logged once at link time).
+    if (!m_phaseSlots.empty()) {
+        m_phases.sync(PhaseRates(), m_clock.seconds());
+        for (const PhaseSlot& slot : m_phaseSlots) {
+            double phase = 0.0;
+            if (slot.location != -1 && slot.programGeneration == m_programGeneration
+                && m_phases.value(slot.decl.target, phase)) {
+                glUniform1f(slot.location, static_cast<float>(phase));
             }
         }
     }
@@ -2352,6 +2433,7 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
     const bool previousMode = m_isShadertoyMode;
     const std::vector<ShaderToyUniformControl> previousControls = m_shadertoyUniformControls;
     const std::vector<std::string> previousWarnings = m_uniformWarnings;
+    const std::vector<PhaseSlot> previousPhaseSlots = m_phaseSlots;
     const std::vector<DefineControl> previousDefines = m_defineControls;
     const uint64_t previousGeneration = m_programGeneration;
     const std::vector<ConstVariableControl> previousConsts = m_constControls;
@@ -2402,6 +2484,7 @@ void ShaderEffect::ApplyTransactional(const std::string& newShaderCode, const st
         m_isShadertoyMode = previousMode;
         m_shadertoyUniformControls = previousControls;
         m_uniformWarnings = previousWarnings;
+        m_phaseSlots = previousPhaseSlots;
         m_defineControls = previousDefines;
         m_programGeneration = previousGeneration;
         m_constControls = previousConsts;
@@ -2459,6 +2542,17 @@ void ShaderEffect::FetchUniformLocations() {
         control.location = glGetUniformLocation(m_shaderProgram, control.name.c_str());
         control.programGeneration = m_programGeneration;
     }
+
+    for (PhaseSlot& slot : m_phaseSlots) {
+        slot.location = glGetUniformLocation(m_shaderProgram, slot.decl.target.c_str());
+        slot.programGeneration = m_programGeneration;
+        if (slot.location == -1) {
+            const std::string note = slot.decl.driver + ": drivesPhase target " + slot.decl.target
+                + " is not declared or not used in the shader, so no phase is uploaded.";
+            std::cerr << "[PHASE] " << note << std::endl;
+            m_uniformWarnings.push_back(note);
+        }
+    }
 }
 
 void ShaderEffect::ParseShaderControls() {
@@ -2480,6 +2574,7 @@ void ShaderEffect::ParseShaderControls() {
     m_constControls = m_shaderParser.GetConstControls();
     m_shadertoyUniformControls = m_shaderParser.GetUniformControls();
     m_uniformWarnings = m_shaderParser.GetUniformWarnings();
+    RebuildPhaseDrivers();
     RememberDeclaredDefaults();
     RetainSliderLocks();
     SyncKeybindsToControls();

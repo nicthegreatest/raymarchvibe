@@ -15,7 +15,8 @@ uniform bool iChannel0_active;
 // --- Advanced Shader Parameters ---
 uniform vec3 u_baseColor = vec3(0.05, 0.0, 0.15);         // {"widget":"color", "group":"Colour", "label":"Base Color"}
 uniform float u_iridescence = 1.5;                      // {"widget":"slider", "group":"Colour", "min":0.0, "max":5.0, "label":"Iridescence"}
-uniform float u_iridescenceSpeed = 0.5;                 // {"widget":"slider", "group":"Colour", "min":0.0, "max":2.0, "label":"Iridescence Speed"}
+uniform float u_iridescenceSpeed = 0.5;                 // {"widget":"slider", "group":"Colour", "min":0.0, "max":2.0, "label":"Iridescence Speed", "drivesPhase":"u_iridescencePhase"}
+uniform float u_iridescencePhase; // written by the app from u_iridescenceSpeed (not a slider)
 uniform float u_refraction = 0.08;                      // {"widget":"slider", "group":"Look", "min":0.0, "max":0.5, "label":"Refraction"}
 uniform float u_bubble_density = 2.0;                   // {"widget":"slider", "group":"Shape", "min":0.5, "max":6.0, "label":"Bubble Density"}
 uniform float u_complexity = 8.0;                       // {"widget":"slider", "group":"Shape", "min":1.0, "max":15.0, "label":"Complexity"}
@@ -38,7 +39,8 @@ uniform float u_noise_scale = 15.0;                      // {"widget":"slider", 
 uniform float u_noise_strength = 0.05;                   // {"widget":"slider", "group":"Shape", "min":0.0, "max":0.3, "label":"Noise Strength"}
 uniform float u_audio_scale_reactivity = 0.5;            // {"widget":"slider", "group":"Audio", "min":0.0, "max":3.0, "label":"Audio Scale Reactivity"}
 uniform float u_audio_reactivity = 0.8;                 // {"widget":"slider", "group":"Audio", "min":0.0, "max":3.0, "label":"Audio Reactivity"}
-uniform float u_time_multiplier = 1.2;                   // {"widget":"slider", "group":"Motion", "min":0.0, "max":5.0, "step":0.1, "label":"Time Multiplier"}
+uniform float u_time_multiplier = 1.2;                   // {"widget":"slider", "group":"Motion", "min":0.0, "max":5.0, "step":0.1, "label":"Time Multiplier", "drivesPhase":"u_time_multiplierPhase"}
+uniform float u_time_multiplierPhase; // written by the app from u_time_multiplier (not a slider)
 
 // --- Mathematical Constants ---
 const float PI = 3.14159265359;
@@ -202,7 +204,7 @@ float rayMarch(vec3 ro, vec3 rd, float time, float maxDist) {
 
 // --- Advanced Scene Mapping ---
 vec2 map(vec3 pos, float time) {
-    float effectiveTime = time * u_time_multiplier;
+    float effectiveTime = u_time_multiplierPhase;  // time is iTime at every call site
     
     // Audio-reactive parameters
     float bass = iAudioBandsAtt.x;
@@ -340,19 +342,19 @@ vec3 advancedIridescence(vec3 normal, vec3 viewDir, vec3 pos, float time, float 
     float audio_r = bass * u_audio_reactivity;
     
     vec3 iridescentColor = hsv2rgb(vec3(
-        fract(noisyPos.x + time * (u_iridescenceSpeed + audio_r) * 0.5),
+        fract(noisyPos.x + 0.5 * u_iridescencePhase + time * audio_r * 0.5),
         0.8 + bass * 0.2,
         0.9 + treble * 0.1
     ));
     
     vec3 iridescentColor2 = hsv2rgb(vec3(
-        fract(noisyPos.y + time * (u_iridescenceSpeed + audio_r) * 0.7 + 2.094),
+        fract(noisyPos.y + 0.7 * u_iridescencePhase + time * audio_r * 0.7 + 2.094),
         0.7 + mids * 0.3,
         0.8
     ));
     
     vec3 iridescentColor3 = hsv2rgb(vec3(
-        fract(noisyPos.z + time * (u_iridescenceSpeed + audio_r) * 0.3 + 4.188),
+        fract(noisyPos.z + 0.3 * u_iridescencePhase + time * audio_r * 0.3 + 4.188),
         0.9 + treble * 0.1,
         0.7 + bass * 0.2
     ));

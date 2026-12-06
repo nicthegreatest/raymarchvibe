@@ -345,13 +345,18 @@ python3 tools/tag_slider_groups.py --check                                   # l
 
 If a pick is wrong for your shader, set `"group"` by hand on that line (it wins), or add a per-file exception to `OVERRIDES` at the top of the tool. Run `--check` before handing a shader over.
 
+#### Smooth recursion, iteration and kaleidoscope controls (required)
+
+Iteration, recursion, fold-count and kaleidoscope-segment uniforms must be `float` with `"smooth":true` and `"step":0.01`, and the shader must blend fractional values so dragging them morphs rather than snaps. Do not use `int` for these, and do not take `int(n)` as a loop or fold count. `"smooth":true` only eases the value the app uploads (see Smoothing below); it does not stop a truncated loop from snapping. The 3D pattern (a partial last fold) and the 2D pattern (sample at `floor(n)` and `floor(n)+1` and mix), plus why mixing two finished SDFs fails, are in `SHADER_TECHNIQUES.md` 9.15. `tools/tag_slider_groups.py --check` still fails only on a missing group, and also prints a non-failing warning when such a uniform is an `int` or is used as `int(...)`.
+
+
 Hover an unlocked slider and roll the wheel to nudge it. Shift is a fine step (0.1% of the range), Ctrl is a coarse step (10%). An integer moves by 1, or by 10 with Ctrl. `step` does not change the wheel. The L, R, B and M buttons on each slider are hidden by default. **Bind**, a top-level item in the menu bar after Audio, shows them again, and the choice is remembered. A locked, key-bound or MIDI-bound slider keeps a small L, B or M mark. Right-click a slider for Lock, Reset, Bind key and MIDI bind.
 
 Lock holds that slider for this node until you quit. A locked slider ignores the drag, the wheel, its keys, and MIDI. The lock is not saved in the scene. Reset puts that one control back to the default written in the shader.
 
 Bind key binds two keys. Choose it, press the down key, then the up key. Esc cancels. With the buttons shown, the B button does the same, and right-click B uses the next free pair of Q/E, R/F, T/G, Y/H, and U/J. Holding a bound key moves the control across its range in about 3 seconds. Shift is ten times slower and Ctrl is four times faster. An integer moves in whole steps (Ctrl steps by 10). A bool's down key turns it off and its up key turns it on. A colour or vector moves the channel last nudged by the wheel, or the first channel if the wheel has not touched it. The pairs are saved in the scene on that shader. W, A, S, and D are not used, so they stay free for the camera.
 
-The Perform header has a Glide slider from 0 to 100%. It is saved on the scene as `glide`. 0% is instant. 100% eases every slider toward its target with a 2 second time constant. The handle stays on the target. Held keys still move that target at the ramp rate above; Glide only eases the value the shader sees, so the ramp is not smoothed twice. A checkbox switches at once. A colour or other vector eases one channel at a time. `u_speed` still scales the clock from the target.
+The Perform header has a Glide slider from 0 to 100%. It is saved on the scene as `glide`. 0% is instant. 100% eases every slider toward its target with a 2 second time constant. The handle stays on the target. Held keys still move that target at the ramp rate above; Glide only eases the value the shader sees, so the ramp is not smoothed twice. A checkbox switches at once. A colour or other vector eases one channel at a time. `u_speed` still scales the clock from the target. Glide only eases the value the shader sees, so `iTime * u_speed` (or any other rate times `iTime`) still scrubs through a large phase while the slider eases, even at 100%. Use plain `iTime` for `u_speed`. For other rate sliders, use a `drivesPhase` uniform, not `iTime * rate` (4.4).
 
 MIDI bind learns MIDI. Choose it, then move a knob or fader. Esc cancels. With the buttons shown, the M button does the same, and Esc or clicking M again cancels. A badge such as `1:16` is the channel (1–16) and the CC. Right-click M or the badge unbinds it. CC 0 is the minimum and CC 127 is the maximum. A checkbox is off for 0–63 and on for 64–127. A note turns a checkbox on and off. A number follows a CC only. A colour or vector sets every channel to that one value. MIDI sets the same target as the wheel, so Glide eases the picture. The binds are saved on that shader as `midiBindings`. The Perform header chooses the input port, and that name is saved on the scene as `midiDevice`.
 
@@ -363,7 +368,7 @@ MIDI bind learns MIDI. Choose it, then move a knob or fader. Esc cancels. With t
 - **Applicable types:** `float`
 - When set to `true`, and the Perform Glide control is at 0, the uploaded value eases toward the slider value by 5 % of the remaining gap **per frame** (`fCurrentValue += (fValue - fCurrentValue) * 0.05f`): about 0.3 s to settle 63 % at 60 fps, slower at lower frame rates. This creates a more organic and less jarring visual transition.
 - When Glide is above 0, that per-frame step does not run. Glide eases the uploaded value instead, including on a float that also has `"smooth":true`, so the two do not stack. Glide uses the frame time. 100% is a 2 second time constant.
-- Smoothing does not make discontinuous parameters safe. Changing a value that is multiplied by `iTime` (a camera speed, say) still sweeps the scene through a huge distance while it eases. Smooth sliders that scale *amounts*, not *rates × time*.
+- Smoothing does not make discontinuous parameters safe. Changing a value that is multiplied by `iTime` (a camera speed, say) still sweeps the scene through a huge distance while it eases. Smooth sliders that scale *amounts*, not *rates × time*. `u_speed` is already applied to the clock, so write plain `iTime`. Other rate sliders should use a `drivesPhase` uniform (4.4).
 
 ```glsl
 uniform vec3 u_color = vec3(1.0, 0.0, 0.0); // {"widget":"color"}
@@ -566,9 +571,17 @@ Some control names are read by the app itself, not only by your shader:
 
 Consequences:
 
-- **Never multiply `iTime` by `u_speed` in the shader.** The app has already applied it, so `iTime * u_speed` makes the effective speed `u_speed²` (and the in-shader product jumps when the slider moves). Write plain `iTime` and let the app scale it.
-- **Do not name an unrelated slider `u_speed`** (rotation speed, pulse speed, …). It will silently change the speed of *everything* time-driven. Use a specific name such as `u_camSpeed` or `u_rotSpeed`, which scales only what you multiply it into.
-- **Declaring `u_speed` on purpose is fine.** It is the idiomatic way to give users a global animation-speed slider (e.g. `apollonian_network_improved.frag`), as long as the shader never multiplies by it.
+- **Never multiply `iTime` by `u_speed` in the shader.** The app has already applied it, so `iTime * u_speed` makes the effective speed `u_speed²` (and the in-shader product jumps when the slider moves, even with Perform Glide at maximum). Write plain `iTime` and let the app scale it. `apollonian_network_improved.frag` is the pattern to follow. `tools/tag_slider_groups.py --check` warns when a shader still multiplies the two (it does not fail the check).
+- **Do not name an unrelated slider `u_speed`** (rotation speed, pulse speed, …). It will silently change the speed of *everything* time-driven. Use a specific name such as `u_camSpeed` or `u_rotSpeed`.
+- **Declaring `u_speed` on purpose is fine.** It is the idiomatic way to give users a global animation-speed slider, as long as the shader never multiplies by it.
+- **Other rate sliders** (`u_camSpeed`, `u_pulseSpeed`, hue/pan/roll/windmill speeds, `u_time_multiplier`, and similar) are not applied to the clock. Multiplying them by `iTime` has the same phase jump when the slider moves. Give the rate slider a `"drivesPhase":"u_camPhase"` key and declare a plain `uniform float u_camPhase;` with no JSON (no slider, group, bind or saved control). The app integrates `phase += u_speed × rate × dt` on the same clock step as `iTime`, using the raw slider target (Glide does not apply). At a steady rate, `u_camPhase` equals `iTime * u_camSpeed`. Pause, scrub, loop, Reset, scene rebaseline and the recorder's tick all follow `iTime`. Zero and negative rates are fine. Several phases per node are allowed. The phase state survives a shader reload, and a phase added mid-run is seeded so the picture does not jump. In tick mode (offline, or a realtime take with the timeline master off) a rate change can shift the phase by under 1/60 × Δrate. Write `u_camPhase` in the shader, not `iTime * u_camSpeed`, and do not multiply the phase by `u_speed` again. For an alias such as `glide = 1.1 * u_camSpeed; g_camZ = iTime * glide`, write `g_camZ = 1.1 * u_camPhase`. If the rate also scales a non-time term (a surge, an audio offset), keep that term as rate × constant. `drivesPhase` is ignored, with a warning, on `u_speed`, on a non-float slider, a bad target name, a self-target, a target that is itself a slider, and two sliders claiming one target. An undeclared target is logged once as `[PHASE]`. A vec2 rate such as `u_linear_velocity` cannot use this yet. `--check` warns if a float rate is still multiplied by `iTime`.
+```glsl
+uniform float u_camSpeed = 1.0; // {"widget":"slider", "group":"Camera", "min":0.0, "max":3.0, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app; not a slider
+// ...
+float T = 0.45 * u_camPhase;   // not iTime * 0.45 * u_camSpeed
+```
+
 - Without a `u_speed` control the speed is 1.0, including when the slider is hidden because the app cannot tell the `#if` branches apart (4.1). With Timeline Master Control off, `iTime` then advances in real seconds; with it on, `iTime` follows the playhead at that rate. Camera-surge bounds that rely on real-time decay rates (9.12) hold only when the speed stays 1.0 and the master is off.
 
 

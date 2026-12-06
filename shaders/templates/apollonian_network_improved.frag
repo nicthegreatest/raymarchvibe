@@ -31,7 +31,7 @@ uniform float u_speed = 0.65; // {"widget":"slider", "group":"Motion", "min":0.0
 // u_speed is read by the app itself: it scales the clock that drives iTime.
 uniform float u_drift = 1.0; // {"widget":"slider", "group":"Motion", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Drift"}
 uniform float u_packing = 1.82; // {"widget":"slider", "group":"Shape", "min":1.35, "max":2.75, "step":0.01, "smooth":true, "label":"Packing"}
-uniform int u_recursion = 11; // {"widget":"slider", "group":"Quality", "min":6, "max":14, "step":1, "label":"Recursion"}
+uniform float u_recursion = 11.0; // {"widget":"slider", "group":"Quality", "min":6.0, "max":14.0, "step":0.01, "smooth":true, "label":"Recursion"}
 uniform float u_body = 0.008; // {"widget":"slider", "group":"Shape", "min":0.0, "max":0.06, "step":0.001, "smooth":true, "label":"Body"}
 uniform float u_melt = 0.55; // {"widget":"slider", "group":"Motion", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "label":"Melt"}
 uniform float u_glow = 1.25; // {"widget":"slider", "group":"Look", "min":0.0, "max":2.5, "step":0.01, "smooth":true, "label":"Glow"}
@@ -124,8 +124,15 @@ vec2 map(vec3 p) {
     vec4 trap = vec4(1e5);
     float scale = 1.0;
 
+    // Smooth recursion (SHADER_TECHNIQUES.md 9.15). The fract() lattice fold
+    // cannot be part-applied without tearing at the cell walls, and the
+    // generation-(n+1) shells contain the generation-n shells, so the next
+    // generation grows in by thickness instead (see below).
+    float rn = clamp(u_recursion, 1.0, float(MAX_ITER));
+    float rn0 = floor(rn);
+    float rf = rn - rn0;
     for (int i = 0; i < MAX_ITER; i++) {
-        if (i >= u_recursion) break;
+        if (float(i) >= rn0) break;
 
         p = -1.0 + 2.0 * fract(0.5 * p + 0.5);
 
@@ -143,6 +150,31 @@ vec2 map(vec3 p) {
     // makes each generation a different shell, so the joints gap.
     float d = 0.25 * abs(p.y) / max(scale, 1e-6) - u_body;
     float generation = clamp(trap.w * 4.0, 0.0, 3.0);
+
+    if (rf > 0.0 && rn0 < float(MAX_ITER)) {
+        // One more generation. Over the first half of the step its new shells
+        // thicken in from nothing; over the second half the last generation's
+        // leftovers (where the two disagree) thin out. Shells they share keep
+        // full thickness throughout. FADE_W is the body plus a margin over the
+        // largest hit epsilon (0.0005 * FAR), so a faded shell is truly gone.
+        // Each term is a plain offset of a depth's own field: no SDF mix.
+        vec3 p1 = -1.0 + 2.0 * fract(0.5 * p + 0.5);
+        float r21 = max(dot(p1, p1), 1e-6);
+        vec4 trap1 = min(trap, vec4(abs(p1), r21));
+        float k1 = packing / r21;
+        p1 *= k1;
+        float d1 = 0.25 * abs(p1.y) / max(scale * k1, 1e-6) - u_body;
+        float fadeW = u_body + 0.004;
+        float dNew = d1 + (1.0 - smoothstep(0.0, 0.5, rf)) * fadeW;
+        float dOld = d + smoothstep(0.5, 1.0, rf) * fadeW;
+        if (dNew < dOld) {
+            d = dNew;
+            gTrap = trap1;
+            generation = clamp(trap1.w * 4.0, 0.0, 3.0);
+        } else {
+            d = dOld;
+        }
+    }
     return vec2(d, generation);
 }
 

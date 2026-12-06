@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
 
 // Shader time for one node (D06). The value is a double. iTime is the float
 // cast of seconds(), done by the caller at upload.
@@ -37,6 +40,9 @@ public:
     double seconds() const { return m_seconds; }
 
     void apply(const ShaderClockStep& step, double speed);
+
+    // Starts at a value with no anchor, as a node created mid-run would.
+    void seed(double seconds);
 
 private:
     void applyTick(int64_t tick, double speed);
@@ -86,3 +92,58 @@ private:
     double m_playheadPrev = 0.0;
     uint64_t m_sceneEpoch = 0;
 };
+
+// Slider-driven phase (drivesPhase). A float slider names a second uniform,
+// and the app writes phase += rate * step into it, so a rate change bends the
+// slope and never rescales time already played. Each phase is one ShaderClock
+// run with speed = u_speed * rate, so it takes every step iTime takes: pause,
+// signed scrub and loop, Reset (playhead * speed * rate), scene rebaseline, and
+// the 1/60 tick anchor. At a constant rate it equals iTime * rate.
+
+struct ShaderPhaseRate {
+    std::string target;
+    double rate = 0.0;
+};
+
+class ShaderPhases {
+public:
+    // Keeps one phase per target in `rates`, drops the rest, and starts a new
+    // one at timeSeconds * rate (so a shader edited to use a phase does not
+    // jump). timeSeconds is iTime before this step. Safe to call every frame.
+    void sync(const std::vector<ShaderPhaseRate>& rates, double timeSeconds);
+
+    // One step, at the node's u_speed times each rate. Call after sync.
+    void apply(const ShaderClockStep& step, double speed, const std::vector<ShaderPhaseRate>& rates);
+
+    // False when the target has no phase.
+    bool value(const std::string& target, double& out) const;
+
+private:
+    std::map<std::string, ShaderClock> m_phases;
+};
+
+// One float control as the scan sees it.
+struct PhaseDriverInput {
+    std::string name;
+    std::string glslType;
+    // "drivesPhase" key in the control's metadata.
+    bool present = false;
+    bool isString = false;
+    std::string target;
+};
+
+struct PhaseDriver {
+    std::string driver;
+    std::string target;
+};
+
+struct PhaseDriverScan {
+    std::vector<PhaseDriver> drivers;
+    // Short, author-facing lines. Each one is a setting that was ignored.
+    std::vector<std::string> warnings;
+};
+
+// Keeps a driver only if it is a float, names a plain identifier other than
+// itself, is not u_speed (which already scales iTime), does not name u_speed
+// or another driver, and is the first to claim that target.
+PhaseDriverScan ScanPhaseDrivers(const std::vector<PhaseDriverInput>& controls);

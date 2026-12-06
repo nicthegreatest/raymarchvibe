@@ -34,7 +34,8 @@ uniform vec3 u_primaryColor = vec3(0.85, 0.12, 0.10);   // {"widget":"color", "g
 uniform vec3 u_secondaryColor = vec3(0.10, 0.25, 0.85); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
 uniform vec3 u_accentColor = vec3(1.0, 0.75, 0.20);     // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
-uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app from u_camSpeed (not a slider)
 uniform float u_bayLength = 3.4;       // {"widget":"slider", "group":"Shape", "label":"Bay Length", "min":2.4, "max":5.0, "step":0.01, "smooth":true}
 uniform float u_naveWidth = 2.6;       // {"widget":"slider", "group":"Shape", "label":"Nave Width (half)", "min":1.8, "max":3.6, "step":0.01, "smooth":true}
 uniform float u_naveHeight = 6.0;      // {"widget":"slider", "group":"Shape", "label":"Nave Height (springing)", "min":4.0, "max":9.0, "step":0.01, "smooth":true}
@@ -51,7 +52,8 @@ uniform float u_beatThreshold = 0.45;  // {"widget":"slider", "group":"Audio", "
 uniform float u_pulseIntensity = 1.0;  // {"widget":"slider", "group":"Audio", "label":"Pulse Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_fog = 1.0;             // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_exposure = 1.0;        // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_colorCycle = 0.0;      // {"widget":"slider", "group":"Colour", "label":"Colour Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_colorCycle = 0.0;      // {"widget":"slider", "group":"Colour", "label":"Colour Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true, "drivesPhase":"u_colorCyclePhase"}
+uniform float u_colorCyclePhase; // written by the app from u_colorCycle (not a slider)
 uniform int u_maxSteps = 120;          // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":48, "max":220}
 uniform int u_debugView = 0;           // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters, 2 light only)", "min":0, "max":2}
 
@@ -332,7 +334,7 @@ void main() {
     g_roseY = g_ys + headH * 0.35;
     g_L = normalize(LIGHT_DIR);
 
-    float hue = iTime * 0.08 * u_colorCycle;
+    float hue = 0.08 * u_colorCyclePhase;
     g_colP = hueShift(u_primaryColor, hue);
     g_colS = hueShift(u_secondaryColor, hue);
     g_colA = hueShift(u_accentColor, hue);
@@ -364,7 +366,7 @@ void main() {
     float glide = 1.1 * clamp(u_camSpeed, 0.0, 3.0);
     float surgeSig = 0.5 * (Lb + bandLevel(iAudioBandsAtt.y, WIN_MID.x, WIN_MID.y, sens));
     float surgeA = 0.42 * clamp(u_bassSurge, 0.0, 2.0) * min(react, 1.0) * glide;
-    g_camZ = iTime * glide + surgeA * surgeSig;
+    g_camZ = 1.1 * u_camPhase + surgeA * surgeSig;
     float T = iTime;
     vec3 ro = vec3(0.12 * sin(T * 0.13), 1.85 + 0.10 * sin(T * 0.21), g_camZ);
     float yaw = 0.10 * sin(T * 0.071) + 0.05 * sin(T * 0.13);

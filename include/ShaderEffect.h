@@ -195,6 +195,19 @@ private:
     std::vector<Effect*> m_inputs;
 
     ShaderClock m_clock;
+
+    // drivesPhase: one slot per slider that drives a phase uniform. The phase
+    // values live in m_phases, keyed by target name, next to m_clock. They are
+    // not part of the program, so a shader reload keeps them the way it keeps iTime.
+    struct PhaseSlot {
+        PhaseDriver decl;
+        GLint location = -1;
+        uint64_t programGeneration = 0;
+    };
+    ShaderPhases m_phases;
+    std::vector<PhaseSlot> m_phaseSlots;
+    std::vector<ShaderPhaseRate> PhaseRates() const;
+    void RebuildPhaseDrivers();
     float m_mouseState[4];
     int m_currentDisplayWidth, m_currentDisplayHeight;
 

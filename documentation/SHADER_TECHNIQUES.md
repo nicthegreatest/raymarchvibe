@@ -1213,6 +1213,74 @@ lit = applyOrnament(lit, q, mat > 1.5 && mat < 2.5, W, ao, u_patternIntensity, i
 - **Per-surface glyph sets:** floor = jewels, walls = eyes, vault = filigree. Pick the variant from material as well as hash.
 - **Emissive lines that cast light:** add a faint `ornament` term to the volumetric/glow sum near surfaces for halo (watch cost).
 
+### 9.15 Smooth recursion, iteration and kaleidoscope controls
+
+Iteration, recursion and kaleidoscope-segment sliders must always morph smoothly when dragged. Whole numbers must look the same as a hard integer count. This is required in every shader, not optional polish.
+
+**Why `int(n)` snaps.** A loop `for (int i = 0; i < int(n); i++)`, or an `int` uniform used as the bound, truncates. Dragging from 1.5 to 2.5 does nothing until `n` reaches 2.0, then the next fold appears at once.
+
+#### 9.15.1 3D / SDF folds: a partial last fold
+
+This is the pattern in `shaders/templates/dna_helix_morph.frag`. Apply `floor(n)` full folds, then one partial final fold with `t = smoothstep(0.0, 1.0, fract(n))`. Interpolate each fold parameter from identity to the full fold: the mirror is `mix(q, abs(q), t)`, the translation is `offset * t`, the scale is `mix(1.0, s, t)`, and the rotation angle is multiplied by `t`. If the original matrix used a rounded constant such as `0.707` instead of `cos(45°)`, scale the partial rotation so `t == 1` lands on that same matrix. Track the accumulated scale (`total_scale *= mix(1.0, s, t)`) and divide the distance by it. Evaluate the SDF once. When `t == 0`, skip the partial fold so whole numbers stay bit-identical to the old integer loop.
+
+```glsl
+// floor(n) full folds, then one partial fold. t == 0 is a no-op.
+float n  = clamp(u_recursion, 1.0, float(MAX));
+float n0 = floor(n);
+float t  = smoothstep(0.0, 1.0, n - n0);   // eased fract(n)
+
+for (int i = 0; i < MAX; i++) {
+    if (float(i) >= n0) break;
+    foldOnce(q, total_scale, scale);       // the original full fold
+}
+if (t > 0.0) {
+    foldPartial(q, total_scale, scale, t); // parameters ease from identity
+}
+return vec2(sdf(q) / total_scale, mat);
+```
+
+```glsl
+void foldPartial(inout vec3 q, inout float total_scale, float scale, float t) {
+    q = mix(q, abs(q), t) - OFFSET * t;
+    float sc = mix(1.0, scale, t);
+    q = q * sc - CENTRE * (sc - 1.0);
+    // Rotate by (full angle) * t. If the original used 0.707, not cos(45deg),
+    // scale the matrix so t == 1 lands on that same matrix.
+    q = rotation(ANGLE * t) * q;
+    total_scale *= sc;
+}
+```
+
+**Two folds that cannot be part-applied.**
+- *Escape-time fractals (Mandelbox, Mandelbulb).* `mix(z, boxFold(z), t)` does not ease in. For an escaped orbit the box fold reflects `x` to `2L - x`, so at `t = 0.5` the blend is `clamp(x, -L, L)`. That throws away the escape magnitude, and the whole space reads as solid for a moment. Instead, run one more full iteration and blend the two escape-time distance estimates: `d = mix(de(n0), de(n0 + 1), t)`. This is not the 9.15.3 anti-pattern. Iteration `n + 1` only carves finer detail out of the same set, so the surface erodes smoothly. A CPU check found no point hit at both ends and missed mid-blend, and the slope stayed within the two integer ends (`mandelbox_dive_v3.frag`).
+- *Lattice folds (`fract`/`mod` repeat, as in an Apollonian packing).* Part-applying a `fract()` tears the field at the cell seams. If each generation's shells contain the previous generation's, fade the new generation in by thickness. Add `(1 - smoothstep(0, 0.5, t)) * W` to the new distance and `smoothstep(0.5, 1, t) * W` to the old one, then take `min()`. `W` is the shell thickness plus a margin above the hit epsilon. Shared shells keep their full thickness (`apollonian_network_improved.frag`).
+
+#### 9.15.2 2D kaleidoscope / UV folds
+
+For a 2D kaleidoscope or UV fold, sample the pattern at `floor(n)` and at `floor(n) + 1`, then mix the two colours by `smoothstep(0.0, 1.0, fract(n))`, as in `shaders/templates/post_processing/filter_kaleidoscope.frag`. Whole numbers then match the old integer slice count exactly.
+
+When the fold feeds a whole 3D scene, rendering the scene twice is too expensive. Blend the folded angle instead and keep the radius: `a = mix(foldAngle(a, n0), foldAngle(a, n0 + 1), t)`. Each triangle-wave fold is seamless, so the blend is seamless too. Its slope is at most 1, so it stays Lipschitz-safe (`tusi_couple.frag`, `mandelbox_dive_v3.frag`, `infinite_cathedral_corridor_v2.frag`).
+
+A cheaper alternative, used in `shaders/neon_truchet_city_v2.frag`, is a per-iteration fade: the `i`-th copy is weighted by `clamp(n - float(i), 0.0, 1.0)`, so the next layer of detail fades in instead of appearing at once. Use that when the iterations add layers of the same pattern rather than a domain fold.
+
+#### 9.15.3 Anti-pattern: do not mix two finished SDFs
+
+`mix(sdf(fold at floor(n)), sdf(fold at floor(n)+1), t)` cross-fades two different shapes. The blended field only goes to zero where both surfaces nearly agree. Across thin features it stays positive, so rays tunnel through. The picture shows ghost layers and torn, smeared slices — that is what DNA helix morph did at Recursion 2.511 and 3.315 when the two fold depths were mixed. A check of that blended field showed solid coverage collapsing as soon as `t` left 0 (already near zero by `n = 2.2`, and gone at those two settings). Use the partial-fold morph in 9.15.1 instead.
+
+#### 9.15.4 Caveats
+
+- **Coverage can swell mid-morph.** Between whole numbers the shape may fill more of the frame, then settle again at the next integer. That is the fold easing in, not a snap.
+- **Step budget at high depth.** Deeper folds, and some mid-morph poses, take more march steps. If grazing rays start to miss, raise the step cap. A higher cap can change a few pixels even at whole numbers, so check those frames too.
+- **Lipschitz / overstep.** If a partial fold stretches space more than the scale you already divide by, the march can overstep and tear. Check the local slope (`|d(p1)-d(p2)| / |p1-p2|`) at a few fractional values against the integer-depth field. If it has gone up, scale the distance down further or shorten the step there. The DNA helix partial fold did not raise that slope above the original integer-depth field, because the extra scale is tracked.
+- **Trees and branching.** When topology appears one branch at a time (a tree, a forest branch-depth slider), do not mix two finished SDFs and do not fade the whole model. Fade the newest branch's thickness or length by `fract(n)` (or the same `smoothstep`) so it grows in.
+- **Intentional beat snaps** (for example the kaleidoscope snap on beats in `infinite_cathedral_corridor_v2.frag`) are allowed only when they are deliberate and commented as such. A slider the performer drags is not a beat snap.
+
+### 9.16 Rate sliders and iTime
+
+`u_speed` already scales the app clock (`SHADERS.md` 4.4). Write plain `iTime`, never `iTime * u_speed`. The product jumps the animation when the slider moves, even with Glide at maximum, and the effective rate becomes `u_speed²`.
+
+Other rate sliders (`u_camSpeed`, `u_pulseSpeed`, hue/pan/roll speeds, and similar) have the same jump if they are multiplied by `iTime`. Put `"drivesPhase":"u_camPhase"` on the rate slider, declare a plain `uniform float u_camPhase;` with no JSON, and write `u_camPhase` instead of `iTime * u_camSpeed`. Do not multiply the phase by `u_speed` again. At a steady rate, `u_camPhase` equals `iTime * u_camSpeed`. If an alias is `glide = 1.1 * u_camSpeed` and the camera is `iTime * glide`, write `1.1 * u_camPhase`. If the rate also scales a non-time term, leave that term as rate × constant. A vec2 rate cannot use `drivesPhase` yet. `tools/tag_slider_groups.py --check` warns if a float rate is still multiplied by `iTime`, and does not fail the check.
+
 ### 10. Implementation Templates (moved from SHADERS.md)
 
 #### 10.1 Professional Shader Template

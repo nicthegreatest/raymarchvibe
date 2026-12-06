@@ -13,7 +13,7 @@ uniform vec4 iAudioBandsAtt;   // Attack-smoothed audio bands
 
 // --- Advanced UI Controls ---
 // Tree Structure & Shape
-uniform int u_iterations = 20;                  // {"widget":"slider", "group":"Quality", "min":2, "max":30, "label":"Iterations"}
+uniform float u_iterations = 20.0;              // {"widget":"slider", "group":"Quality", "min":2.0, "max":30.0, "step":0.01, "smooth":true, "label":"Iterations"}
 uniform float u_angle = 0.8;                    // {"widget":"slider", "group":"Shape", "min":-2.0, "max":2.0, "label":"Base Angle"}
 uniform float u_scale = 0.85;                    // {"widget":"slider", "group":"Shape", "min":0.5, "max":0.98, "label":"Branch Scale"}
 uniform float u_thickness = 0.6;                // {"widget":"slider", "group":"Shape", "min":0.1, "max":2.0, "label":"Thickness"}
@@ -274,7 +274,15 @@ void main() {
     // Apply kaleidoscopic transformation for complexity
     p = foldRotate(p, 6.0 + u_fractal_complexity * 3.0);
 
-    for (int i = 0; i < u_iterations; i++) {
+    // Smooth iterations (SHADER_TECHNIQUES.md 9.15): floor(n) full levels,
+    // then the newest branch level grows in (its length and thickness ease
+    // in by itT). itT == 0 at whole numbers, which match the old int loop.
+    float itN = clamp(u_iterations, 2.0, 30.0);
+    float itN0 = floor(itN);
+    float itT = smoothstep(0.0, 1.0, itN - itN0);
+
+    for (int i = 0; i < 30; i++) {
+        if (float(i) >= itN0) break;
         // Fold the space for symmetry
         p.x = abs(p.x);
 
@@ -301,7 +309,23 @@ void main() {
         scale *= u_scale * (1.0 + u_fractal_complexity * 0.05);
 
         // Track color mixing for gradient
-        color_mix_factor += 1.0 / float(u_iterations);
+        color_mix_factor += 1.0 / itN;
+    }
+
+    if (itT > 0.0) {
+        // Newest branch level, every step eased in from identity by itT
+        float fi = itN0;
+        p.x = mix(p.x, abs(p.x), itT);
+        float heart_factor = dynamicHeart + sin(iTime * 0.3 + fi * 0.2) * 0.1;
+        p.y += heart_factor * p.x * p.x * (1.0 + bass * 0.2) * itT;
+        float curve = sin(p.y * 0.5 + iTime * 0.2) * 0.1;
+        float audio_rotation = dynamicAngle + mids * 0.5 + treble * 0.3;
+        p *= rotate((audio_rotation + curve) * itT);
+        p = mix(p, organicDeformation(p, iTime * 0.1, audio_total * 0.2), itT);
+        float audio_scale = 1.0 + bass * 0.1;
+        p.y -= scale * audio_scale * itT;                    // branch length grows in
+        thickness_mod = mix(thickness_mod, mix(thickness_mod, 0.5, 0.2) * (1.0 + treble * 0.1), itT);
+        color_mix_factor += itT / itN;
     }
 
     // 5. Advanced Tree Shape Rendering with Noise

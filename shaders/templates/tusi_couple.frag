@@ -47,21 +47,23 @@ uniform vec3 u_accentColor = vec3(0.95, 0.25, 0.85);   // {"widget":"color", "gr
 uniform float u_trip = 1.0;           // {"widget":"slider", "group":"Audio", "label":"Trip Intensity", "min":0.0, "max":2.0, "smooth":true}
 uniform int   u_dots = 12;            // {"widget":"slider", "group":"Shape", "label":"Dots", "min":2, "max":32}
 uniform int   u_layers = 2;           // {"widget":"slider", "group":"Shape", "label":"Layers", "min":1, "max":4}
-uniform float u_rollSpeed = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Roll Speed", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_rollSpeed = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Roll Speed", "min":0.0, "max":3.0, "smooth":true, "drivesPhase":"u_rollPhase"}
+uniform float u_rollPhase; // written by the app from u_rollSpeed (not a slider)
 uniform float u_ringSize = 1.0;       // {"widget":"slider", "group":"Shape", "label":"Ring Size", "min":0.5, "max":1.4, "smooth":true}
 uniform float u_reveal = 0.0;         // {"widget":"slider", "group":"Shape", "label":"Reveal (rolling circle)", "min":0.0, "max":1.0, "smooth":true}
 uniform float u_glow = 1.0;           // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_trailLength = 1.0;    // {"widget":"slider", "group":"Look", "label":"Trail Length", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_lineOpacity = 0.5;    // {"widget":"slider", "group":"Look", "label":"Line Opacity", "min":0.0, "max":1.0, "smooth":true}
 uniform float u_kaleido = 0.0;        // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Fold", "min":0.0, "max":1.0, "smooth":true}
-uniform int   u_kaleidoSegments = 6;  // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Segments", "min":2, "max":12}
+uniform float u_kaleidoSegments = 6.0; // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Segments", "min":2.0, "max":12.0, "step":0.01, "smooth":true}
 uniform float u_depth = 1.0;          // {"widget":"slider", "group":"Shape", "label":"Depth / Parallax", "min":0.0, "max":2.0, "smooth":true}
 uniform float u_audioReact = 1.0;     // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
 uniform float u_audioSens = 0.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
 uniform float u_beatThreshold = 0.45; // {"widget":"slider", "group":"Audio", "label":"Beat Threshold (hit level)", "min":0.1, "max":0.9}
 uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "group":"Audio", "label":"Pulse Intensity", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_exposure = 1.0;       // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
-uniform float u_hueCycle = 0.15;      // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_hueCycle = 0.15;      // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true, "drivesPhase":"u_hueCyclePhase"}
+uniform float u_hueCyclePhase; // written by the app from u_hueCycle (not a slider)
 uniform int u_debugView = 0;          // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters)", "min":0, "max":1}
 
 const float PI  = 3.14159265;
@@ -322,7 +324,7 @@ void main() {
     // =======================================================================
 
     // ---- palette + hue cycle + beat hue jump
-    float hue = iTime * 0.25 * u_hueCycle + hueJump * 1.2 * (0.4 + 0.6 * Tc);
+    float hue = 0.25 * u_hueCyclePhase + hueJump * 1.2 * (0.4 + 0.6 * Tc);
     g_colP = hueShift(u_primaryColor, hue);
     g_colS = hueShift(u_secondaryColor, hue);
     g_colA = hueShift(u_accentColor, hue);
@@ -348,8 +350,18 @@ void main() {
     if (kAmt > 0.0) {
         float r = length(p);
         float a = (r > 1e-6) ? atan(p.y, p.x) : 0.0;
-        float seg = TAU / float(clamp(u_kaleidoSegments, 2, 12));
+        // Smooth segments (SHADER_TECHNIQUES.md 9.15): blend the folded angle of
+        // floor(n) and floor(n)+1 wedges. Both folds are seamless, the radius is
+        // kept, and whole numbers skip the blend (same as before).
+        float kn = clamp(u_kaleidoSegments, 2.0, 12.0);
+        float kn0 = floor(kn);
+        float kb = smoothstep(0.0, 1.0, kn - kn0);
+        float seg = TAU / kn0;
         float af = abs(mod(a + 0.5 * seg, seg) - 0.5 * seg);
+        if (kb > 0.0) {
+            float seg1 = TAU / (kn0 + 1.0);
+            af = mix(af, abs(mod(a + 0.5 * seg1, seg1) - 0.5 * seg1), kb);
+        }
         p = mix(p, r * vec2(cos(af), sin(af)), kAmt);
     }
 
@@ -368,7 +380,7 @@ void main() {
 
     // roll phase: bass surge is bounded (rate < glide), so the roll never reverses
     float omega = clamp(u_rollSpeed, 0.0, 3.0);
-    float phi0 = iTime * omega + rollSurge * 0.6 * omega;
+    float phi0 = u_rollPhase + rollSurge * 0.6 * omega;
 
     // ---- background: radial glow, drifting nebula, parallax stars
     vec2 bg = uv / (1.0 + 0.5 * dot(uv, tilt)) - drift * 2.0;

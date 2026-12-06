@@ -38,14 +38,17 @@ uniform vec4 iAudioBandsAtt;   // enveloped bands (attack/decay smoothed)
 
 // --- UI Controls ---
 uniform float u_camAngle = 0.48;     // {"widget":"slider", "group":"Camera", "label":"Camera Angle (0 skyline, 1 overhead PCB)", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
-uniform float u_camSpeed = 1.0;      // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_camSpeed = 1.0;      // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app from u_camSpeed (not a slider)
 uniform float u_camHeight = 1.0;     // {"widget":"slider", "group":"Camera", "label":"Camera Height", "min":0.5, "max":2.0, "step":0.01, "smooth":true}
 uniform float u_recursion = 2.5;     // {"widget":"slider", "group":"Quality", "label":"Recursion Detail", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_pulseSpeed = 1.0;    // {"widget":"slider", "group":"Motion", "label":"Pulse Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_pulseSpeed = 1.0;    // {"widget":"slider", "group":"Motion", "label":"Pulse Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true, "drivesPhase":"u_pulsePhase"}
+uniform float u_pulsePhase; // written by the app from u_pulseSpeed (not a slider)
 uniform float u_glow = 1.0;          // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_metalSheen = 1.0;    // {"widget":"slider", "group":"Look", "label":"Metal Sheen", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
 uniform float u_fog = 1.0;           // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_hueCycle = 0.05;     // {"widget":"slider", "group":"Colour", "label":"Hue Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_hueCycle = 0.05;     // {"widget":"slider", "group":"Colour", "label":"Hue Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true, "drivesPhase":"u_hueCyclePhase"}
+uniform float u_hueCyclePhase; // written by the app from u_hueCycle (not a slider)
 uniform float u_exposure = 1.0;      // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
 uniform int u_maxSteps = 170;        // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":64, "max":260}
 uniform float u_trip = 1.0;           // {"widget":"slider", "group":"Audio", "label":"Trip Intensity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
@@ -925,9 +928,9 @@ void main() {
     g_hBeacon = clamp(hook_beaconFlash, 0.0, 1.0);
 
     // --- Per-frame values ---
-    g_time = iTime * u_pulseSpeed;
+    g_time = u_pulsePhase;
     g_rec = clamp(u_recursion, 0.0, 3.0);
-    float hue = TAU * (iTime * u_hueCycle * 0.02 + 0.15 * clamp(hook_hueShift, 0.0, 1.0));
+    float hue = TAU * (u_hueCyclePhase * 0.02 + 0.15 * clamp(hook_hueShift, 0.0, 1.0));
     g_pal0 = max(hueRot(u_primaryColor, hue), 0.0);
     g_pal1 = max(hueRot(u_secondaryColor, hue), 0.0);
     g_pal2 = max(hueRot(u_accentColor, hue), 0.0);
@@ -937,7 +940,7 @@ void main() {
     float ang = clamp(u_camAngle, 0.0, 1.0);
     float aS = smoothstep(0.0, 1.0, ang);
     float hgt = clamp(u_camHeight, 0.5, 2.0);
-    float T = iTime * 0.45 * u_camSpeed;
+    float T = 0.45 * u_camPhase;
     float cx = T;
     float cz = corridorZ(cx) + 0.35 * sin(T * 0.29);
     float lowY = SLAB_TOP + 0.5 * hgt;

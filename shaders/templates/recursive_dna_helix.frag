@@ -30,10 +30,10 @@ uniform vec3 u_lightPrimary = vec3(1.0, 0.9, 0.8); // {"widget":"color", "group"
 uniform vec3 u_glowSecondary = vec3(0.4, 0.8, 1.0); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Glow"}
 
 // Non-palette controls (structure/behavior)
-uniform float u_recursion = 5.0;       // {"widget":"slider", "group":"Quality", "min":1.0, "max":8.0, "label":"Recursion Depth", "smooth":true}
+uniform float u_recursion = 5.0;       // {"widget":"slider", "group":"Quality", "min":1.0, "max":8.0, "step":0.01, "label":"Recursion Depth", "smooth":true}
 uniform float u_radius = 0.5;          // {"widget":"slider", "group":"Shape", "min":0.1, "max":2.0, "label":"Helix Radius"}
 uniform float u_twist = 5.0;           // {"widget":"slider", "group":"Motion", "min":0.1, "max":15.0, "label":"Twist Amount"}
-uniform float u_speed = 0.6;           // {"widget":"slider", "group":"Motion", "min":0.0, "max":3.0, "label":"Motion Speed"}
+uniform float u_speed = 0.36;          // {"widget":"slider", "group":"Motion", "min":0.0, "max":3.0, "label":"Motion Speed"}
 // Gain x33 for the normalised 0..1 band contract: bands were raw means of ~1-8, so 0.003 went dead
 uniform float u_audio_react = 0.1;   // {"widget":"slider", "group":"Audio", "min":0.0, "max":0.32, "label":"Audio Reactivity"}
 uniform float u_morph_amount = 0.3;    // {"widget":"slider", "group":"Motion", "min":0.0, "max":1.0, "label":"Morph Amount"}
@@ -213,15 +213,23 @@ vec2 map(vec3 p) {
 
     // Begin with base morphing from the template - use smoothed rates
     float morph_freq = PI + bass_smooth * 0.5;
-    vec3 q = p + sin(p.yzx * morph_freq + iTime * u_speed * 0.1) * u_morph_amount * 0.3;
+    vec3 q = p + sin(p.yzx * morph_freq + iTime * 0.1) * u_morph_amount * 0.3;
 
     // --- Recursive Domain Morphing (Template-Style) ---
     // If recursion is off (1.0), we skip. Otherwise, apply fractal iterations
     float scale = u_fractal_scale + bass_smooth * 0.3; // Fractal scale controls base scaling level
     float total_scale = 1.0;
 
+    // Smooth recursion (SHADER_TECHNIQUES.md 9.15): u_recursion - 1 folds,
+    // floor of that as full folds, then one partial fold eased in by recT.
+    // recT == 0 at whole numbers, which then match the old int loop exactly.
+    float recN = clamp(u_recursion, 1.0, 8.0) - 1.0;
+    float recN0 = floor(recN);
+    float recT = smoothstep(0.0, 1.0, recN - recN0);
+
     // Apply the template's recursive domain folding, but add organic gyroid-blob elements
-    for(int i = 0; i < int(u_recursion) - 1; i++) { // Start from 0 iterations (u_recursion=1) up to u_recursion-1
+    for(int i = 0; i < 7; i++) {
+        if (float(i) >= recN0) break;
         // Template-style domain repetition with smoothed audio modulation
         q = abs(q) - vec3(1.5 + mids_smooth * 1.5,     // Mids control width scaling
                          0.5 + treb_smooth * 0.8,      // Treble control height scaling
@@ -252,10 +260,40 @@ vec2 map(vec3 p) {
         total_scale *= scale;
     }
 
+    if (recT > 0.0) {
+        // The same fold with every step eased in from identity: mirror and
+        // offset, gyroid and blob displacement, scale about the fixed point,
+        // and the rotation angle all grow with recT. total_scale takes the
+        // partial scale, so the distance divides back correctly.
+        float fi = recN0;
+        q = mix(q, abs(q), recT) - vec3(1.5 + mids_smooth * 1.5,
+                                         0.5 + treb_smooth * 0.8,
+                                         1.5 - bass_smooth * 0.5) * recT;
+        float gyroid_freq = 1.5707963 + fi * 0.5 + overall_smooth * 2.0;
+        float gyroid_deform = dot(cos(q * gyroid_freq), sin(q.zxy * gyroid_freq)) * 0.3;
+        q += cos(q.zxy * gyroid_freq) * gyroid_deform * (0.2 + bass_smooth * 0.1) * recT;
+        float blob_freq = 8.0 + fi * 2.0 + mids_smooth * 4.0;
+        vec3 blob_q = asin(sin(q * blob_freq)) / blob_freq;
+        float blob_amount = length(blob_q) * (0.15 + treb_smooth * 0.1);
+        q += blob_amount * normalize(q) * (0.1 + overall_smooth * 0.05) * recT;
+        float sc = mix(1.0, scale, recT);
+        q = q * sc - vec3(1.0, 0.5, 1.0) * (sc - 1.0);
+        float rot_angle = (iTime * 0.1 + fi * 0.2 + bass_smooth) * recT;
+        mat3 rot = mat3(cos(rot_angle), sin(rot_angle), 0.0,
+                       -sin(rot_angle), cos(rot_angle), 0.0,
+                        0.0, 0.0, 1.0);
+        q = rot * q;
+        total_scale *= sc;
+    }
+
+    // G and C strands and their links grow in between Recursion 3 and 4
+    // (they used to pop on at 3.0). 0 at or below 3, 1 at or above 4.
+    float gcGrow = smoothstep(0.0, 1.0, clamp(u_recursion - 3.0, 0.0, 1.0));
+
     vec3 helix_pos = q; // Template uses q directly
 
     // --- DNA Helix Structure ---
-    float time = iTime * u_speed;
+    float time = iTime;  // u_speed already scales the clock (SHADERS.md 4.4)
     float audio_amp_react = iAudioAmp * u_audio_react;
 
     // Audio-modulated helix parameters - use smoothed values
@@ -291,13 +329,14 @@ vec2 map(vec3 p) {
     if (d_t.x < res.x) res = d_t;
 
     // Secondary strands for Guanine (G) and Cytosine (C) at larger recursion
-    if (u_recursion > 3.0) {
+    if (gcGrow > 0.0) {
+        float gc_radius = strand_radius * gcGrow;   // grows in from 0
         vec3 p_g = helix_pos + vec3(sec_radius * cos(twist_val + PI*0.5), 0.0, sec_radius * sin(twist_val + PI*0.5));
-        vec2 d_g = vec2(sdSphere(p_g, strand_radius), 3.0); // Material ID 3.0 = G, use same size spheres
+        vec2 d_g = vec2(sdSphere(p_g, gc_radius), 3.0); // Material ID 3.0 = G, use same size spheres
         if (d_g.x < res.x) res = d_g;
 
         vec3 p_c = helix_pos + vec3(sec_radius * cos(twist_val + PI*1.5), 0.0, sec_radius * sin(twist_val + PI*1.5));
-        vec2 d_c = vec2(sdSphere(p_c, strand_radius), 4.0); // Material ID 4.0 = C, use same size spheres
+        vec2 d_c = vec2(sdSphere(p_c, gc_radius), 4.0); // Material ID 4.0 = C, use same size spheres
         if (d_c.x < res.x) res = d_c;
     }
 
@@ -312,13 +351,13 @@ vec2 map(vec3 p) {
         res = vec2(rung_dist, 10.0); // Material ID 10.0 = hydrogen bonds
     }
 
-    // Secondary connections for G-C pairs
-    if (u_recursion > 3.0) {
+    // Secondary connections for G-C pairs (rung length grows in with gcGrow)
+    if (gcGrow > 0.0) {
         vec3 pr2 = q + vec3(0.0, connection_spacing * 0.25, 0.0);
         pr2.y = mod(pr2.y, connection_spacing) - connection_spacing * 0.5;
         float rung_angle2 = floor(pr2.y / connection_spacing) * (PI / helix_twist) + time;
         pr2 = mat3(cos(rung_angle2), 0, -sin(rung_angle2), 0, 1, 0, sin(rung_angle2), 0, cos(rung_angle2)) * pr2;
-        float rung_dist2 = sdRoundCylinder(pr2, sec_radius * 0.9, 0.012);
+        float rung_dist2 = sdRoundCylinder(pr2, sec_radius * 0.9 * gcGrow, 0.012);
 
         if (rung_dist2 < res.x) {
             res = vec2(rung_dist2, 11.0); // Material ID 11.0 = G-C connections
@@ -411,7 +450,7 @@ vec3 getMaterialColor(float materialID, vec3 pos) {
     pulse *= (1.0 + bass * 0.5); // Audio-reactive brightness
 
     // Create smooth color gradients along the helix using positional variation
-    float helix_pos = pos.y + iTime * u_speed * 0.1; // Time-evolved position
+    float helix_pos = pos.y + iTime * 0.1; // Time-evolved position (u_speed already scales the clock)
 
     if (materialID >= 1.0 && materialID <= 4.0) { // DNA Strands (A, T, G, C)
         // Create psychedelic gradients by blending between nucleotides based on position

@@ -62,6 +62,11 @@ void ShaderClock::apply(const ShaderClockStep& step, double speed) {
     }
 }
 
+void ShaderClock::seed(double seconds) {
+    m_seconds = seconds;
+    m_hasAnchor = false;
+}
+
 void ShaderClock::applyTick(int64_t tick, double speed) {
     if (!m_hasAnchor) {
         // A node created after the anchor frame still moves on the frame it
@@ -150,4 +155,110 @@ ShaderClockDecision ShaderClockStepper::advance(const ShaderClockFrame& frame) {
     decision.step.kind = ShaderClockStepKind::Delta;
     decision.step.seconds = frame.wallDeltaSeconds;
     return decision;
+}
+
+void ShaderPhases::sync(const std::vector<ShaderPhaseRate>& rates, double timeSeconds) {
+    for (auto it = m_phases.begin(); it != m_phases.end();) {
+        bool wanted = false;
+        for (const ShaderPhaseRate& rate : rates) {
+            if (rate.target == it->first) {
+                wanted = true;
+                break;
+            }
+        }
+        if (wanted)
+            ++it;
+        else
+            it = m_phases.erase(it);
+    }
+    for (const ShaderPhaseRate& rate : rates) {
+        if (m_phases.find(rate.target) != m_phases.end())
+            continue;
+        ShaderClock phase;
+        phase.seed(timeSeconds * rate.rate);
+        m_phases.emplace(rate.target, phase);
+    }
+}
+
+void ShaderPhases::apply(const ShaderClockStep& step, double speed, const std::vector<ShaderPhaseRate>& rates) {
+    for (const ShaderPhaseRate& rate : rates) {
+        const auto found = m_phases.find(rate.target);
+        if (found != m_phases.end())
+            found->second.apply(step, speed * rate.rate);
+    }
+}
+
+bool ShaderPhases::value(const std::string& target, double& out) const {
+    const auto found = m_phases.find(target);
+    if (found == m_phases.end())
+        return false;
+    out = found->second.seconds();
+    return true;
+}
+
+namespace {
+
+bool IsPlainIdentifier(const std::string& text) {
+    if (text.empty())
+        return false;
+    for (size_t index = 0; index < text.size(); ++index) {
+        const char ch = text[index];
+        const bool letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
+        const bool digit = ch >= '0' && ch <= '9';
+        if (!letter && !(digit && index > 0))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+PhaseDriverScan ScanPhaseDrivers(const std::vector<PhaseDriverInput>& controls) {
+    PhaseDriverScan scan;
+    // A driver named as another driver's target is a chain, which is refused.
+    const auto isDriverName = [&controls](const std::string& name) {
+        for (const PhaseDriverInput& other : controls) {
+            if (other.present && other.isString && other.name == name)
+                return true;
+        }
+        return false;
+    };
+    for (const PhaseDriverInput& control : controls) {
+        if (!control.present)
+            continue;
+        const std::string head = control.name + ": drivesPhase ignored. ";
+        if (control.name == "u_speed") {
+            scan.warnings.push_back("u_speed cannot use drivesPhase: it already scales iTime. The setting was ignored.");
+            continue;
+        }
+        if (control.glslType != "float") {
+            scan.warnings.push_back(head + "Only a float slider can drive a phase.");
+            continue;
+        }
+        if (!control.isString || !IsPlainIdentifier(control.target)) {
+            scan.warnings.push_back(head + "It must name a uniform, for example \"u_camPhase\".");
+            continue;
+        }
+        if (control.target == control.name) {
+            scan.warnings.push_back(head + "A slider cannot drive itself.");
+            continue;
+        }
+        if (control.target == "u_speed" || isDriverName(control.target)) {
+            scan.warnings.push_back(head + control.target + " is a slider, not a phase uniform.");
+            continue;
+        }
+        bool claimed = false;
+        for (const PhaseDriver& kept : scan.drivers) {
+            if (kept.target == control.target) {
+                claimed = true;
+                break;
+            }
+        }
+        if (claimed) {
+            scan.warnings.push_back(head + control.target + " is already driven by another slider.");
+            continue;
+        }
+        scan.drivers.push_back(PhaseDriver{control.name, control.target});
+    }
+    return scan;
 }

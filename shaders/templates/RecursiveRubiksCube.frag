@@ -8,7 +8,7 @@ uniform float iTime;
 uniform sampler2D iChannel0; // Not used, but good practice to include
 
 // --- Creative Parameters ---
-uniform float u_recursion_depth = 5.0; // {"widget":"slider", "group":"Quality", "min":1.0, "max":8.0, "step":1.0}
+uniform float u_recursion_depth = 5.0; // {"widget":"slider", "group":"Quality", "min":1.0, "max":8.0, "step":0.01, "smooth":true}
 uniform float u_fog_density = 0.3;     // {"widget":"slider", "group":"Look", "min":0.0, "max":1.0, "step":0.01}
 uniform vec3 u_fog_color = vec3(0.1, 0.1, 0.15); // {"widget":"color","group":"Colour"}
 uniform vec3 u_color_r = vec3(1.0, 0.0, 0.0); // {"widget":"color","group":"Colour"}
@@ -40,12 +40,24 @@ vec2 map(vec3 p) {
     // Recursive folding
     vec3 p_orig = p;
     float scale = 2.0;
-    for (int i = 0; i < int(u_recursion_depth); i++) {
+    // Smooth recursion (SHADER_TECHNIQUES.md 9.15): floor(n) full folds, then
+    // one partial fold eased in by t. t == 0 at whole numbers: same as before.
+    float n = clamp(u_recursion_depth, 1.0, 8.0);
+    float n0 = floor(n);
+    float t = smoothstep(0.0, 1.0, n - n0);
+    for (int i = 0; i < 8; i++) {
+        if (float(i) >= n0) break;
         p = abs(p);
         p = p - vec3(1.0, 1.0, 1.0);
         p = p * scale;
     }
-     p /= pow(scale, u_recursion_depth);
+    float sc = 1.0;
+    if (t > 0.0) {
+        sc = mix(1.0, scale, t);
+        p = mix(p, abs(p), t) - vec3(1.0, 1.0, 1.0) * t;
+        p = p * sc;
+    }
+    p /= pow(scale, n0) * sc;   // undo the total scale (positions, so distances stay 1-Lipschitz)
 
 
     // Rubik's Cube SDF

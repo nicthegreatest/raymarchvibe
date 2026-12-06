@@ -39,12 +39,13 @@ uniform vec4 iAudioBands;      // raw: x=bass, y=mids, z=treble, w=overall (0..1
 uniform vec4 iAudioBandsAtt;   // enveloped: same layout (0..1)
 
 // --- UI Controls ---
-uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":4.0, "step":0.01, "smooth":true}
+uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":4.0, "step":0.01, "smooth":true, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app from u_camSpeed (not a slider)
 uniform float u_boxScale = 3.0;        // {"widget":"slider", "group":"Shape", "label":"Mandelbox Scale", "min":1.6, "max":4.0, "step":0.01, "smooth":true}
 uniform float u_foldLimit = 1.0;       // {"widget":"slider", "group":"Shape", "label":"Fold Limit", "min":0.5, "max":1.5, "step":0.01, "smooth":true}
 uniform float u_minRadius = 0.5;       // {"widget":"slider", "group":"Shape", "label":"Min Radius", "min":0.1, "max":1.0, "step":0.01, "smooth":true}
 uniform float u_fixedRadius = 1.0;     // {"widget":"slider", "group":"Shape", "label":"Fixed Radius", "min":0.5, "max":1.5, "step":0.01, "smooth":true}
-uniform int u_iterations = 11;         // {"widget":"slider", "group":"Quality", "label":"Fractal Iterations", "min":4, "max":20}
+uniform float u_iterations = 11.0;     // {"widget":"slider", "group":"Quality", "label":"Fractal Iterations", "min":4.0, "max":20.0, "step":0.01, "smooth":true}
 uniform int u_maxSteps = 110;          // {"widget":"slider", "group":"Quality", "label":"Max Raymarch Steps", "min":40, "max":220}
 uniform float u_audioReact = 1.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
 uniform float u_audioSens = 0.0;       // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "step":0.05, "smooth":true}
@@ -52,9 +53,10 @@ uniform int u_debugView = 0;           // {"widget":"slider", "group":"Debug", "
 uniform float u_glowIntensity = 1.0;   // {"widget":"slider", "group":"Look", "label":"Glow Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_shimmer = 1.0;         // {"widget":"slider", "group":"Audio", "label":"Treble Shimmer", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_kaleido = 0.0;         // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Amount", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
-uniform int u_kaleidoSegments = 6;     // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Segments", "min":2, "max":16}
+uniform float u_kaleidoSegments = 6.0; // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Segments", "min":2.0, "max":16.0, "step":0.01, "smooth":true}
 uniform float u_fogDensity = 0.15;     // {"widget":"slider", "group":"Look", "label":"Fog Density", "min":0.0, "max":0.6, "step":0.005, "smooth":true}
-uniform float u_colorCycle = 0.15;     // {"widget":"slider", "group":"Colour", "label":"Colour Cycle Speed", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_colorCycle = 0.15;     // {"widget":"slider", "group":"Colour", "label":"Colour Cycle Speed", "min":0.0, "max":1.0, "step":0.01, "smooth":true, "drivesPhase":"u_colorCyclePhase"}
+uniform float u_colorCyclePhase; // written by the app from u_colorCycle (not a slider)
 // Shockwaves
 uniform float u_shockIntensity = 1.0;  // {"widget":"slider", "group":"Audio", "label":"Shockwave Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_shockSpeed = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Shockwave Speed", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
@@ -79,6 +81,10 @@ const float TAU = 6.28318530718;
 const int MAX_ITER_CAP = 20;    // hard cap for fractal iterations
 const int MAX_STEP_CAP = 220;   // hard cap for raymarch steps
 const float MAX_DIST = 28.0;
+
+// Smooth iterations (SHADER_TECHNIQUES.md 9.15), set once per frame in main()
+float g_iterN0;   // full iterations, floor(u_iterations)
+float g_iterT;    // partial last iteration, smoothstep(fract); 0 at whole numbers
 
 // Per-frame fractal parameters (set once in main, read by map)
 float g_scale;
@@ -138,6 +144,19 @@ vec2 kaleido(vec2 p, float segs) {
     a = mod(a + seg * 0.5, seg) - seg * 0.5;
     a = abs(a);
     return vec2(cos(a), sin(a)) * r;
+}
+
+// Fractional segment count (SHADER_TECHNIQUES.md 9.15): blend the folded angle
+// of segs and segs+1 wedges. Both are seamless; the radius is kept.
+vec2 kaleidoBlend(vec2 p, float segs, float b) {
+    float s0 = TAU / segs;
+    float s1 = TAU / (segs + 1.0);
+    float a = atan(p.y, p.x);
+    float r = length(p);
+    float a0 = abs(mod(a + s0 * 0.5, s0) - s0 * 0.5);
+    float a1 = abs(mod(a + s1 * 0.5, s1) - s1 * 0.5);
+    float af = mix(a0, a1, b);
+    return vec2(cos(af), sin(af)) * r;
 }
 
 // ---------------------------------------------------------------------------
@@ -206,7 +225,7 @@ vec2 map(vec3 pos) {
     vec4 trap = vec4(1e5);
 
     for (int i = 0; i < MAX_ITER_CAP; i++) {
-        if (i >= u_iterations) break;
+        if (float(i) >= g_iterN0) break;
         // Rotate the fold frame (bass twist + treble roll), then box fold
         if (g_useRot) z.xyz = g_foldRot * z.xyz;
         z.xyz = clamp(z.xyz, -g_foldLimit, g_foldLimit) * 2.0 - z.xyz;
@@ -222,9 +241,30 @@ vec2 map(vec3 pos) {
         z.w = z.w * absScale + 1.0;
         trap = min(trap, vec4(abs(z.xyz), r2));
     }
+    float d = length(z.xyz) / abs(z.w);
+    if (g_iterT > 0.0) {
+        // Fractional iterations (SHADER_TECHNIQUES.md 9.15, escape-time case):
+        // run ONE more full iteration and blend the two distance estimates.
+        // A partial fold does not work here - mix(z, boxFold(z), t) clamps
+        // escaped orbits at t=0.5 and the whole space reads as solid. The two
+        // estimates bound the same nested set (n+1 only carves finer detail
+        // out of n), so the blend erodes smoothly and stays Lipschitz-safe.
+        float t = g_iterT;
+        if (g_useRot) z.xyz = g_foldRot * z.xyz;
+        z.xyz = clamp(z.xyz, -g_foldLimit, g_foldLimit) * 2.0 - z.xyz;
+        float r2 = dot(z.xyz, z.xyz);
+        if (r2 < g_minR2) {
+            z *= g_fixedR2 / g_minR2;
+        } else if (r2 < g_fixedR2) {
+            z *= g_fixedR2 / r2;
+        }
+        z.xyz = z.xyz * g_scale + c;
+        z.w = z.w * absScale + 1.0;
+        trap = mix(trap, min(trap, vec4(abs(z.xyz), r2)), t);
+        d = mix(d, length(z.xyz) / abs(z.w), t);
+    }
     g_trap = trap;
 
-    float d = length(z.xyz) / abs(z.w);
     // Carve a tunnel along the flight path so the camera never sits in solid
     d = max(d, g_tunnelR - pathDist(pos));
     return vec2(d, 1.0);
@@ -240,7 +280,7 @@ float depthAt(vec3 pos) {
     vec3 c = pos;
     float depW = 0.0, depWI = 0.0;
     for (int i = 0; i < MAX_ITER_CAP; i++) {
-        if (i >= u_iterations) break;
+        if (float(i) >= g_iterN0) break;
         // Rotate the fold frame (bass twist + treble roll), then box fold
         if (g_useRot) z.xyz = g_foldRot * z.xyz;
         z.xyz = clamp(z.xyz, -g_foldLimit, g_foldLimit) * 2.0 - z.xyz;
@@ -253,6 +293,13 @@ float depthAt(vec3 pos) {
         z.xyz = z.xyz * g_scale + c;
         float wgt = exp(-r2 * 3.3333);   // sigma 0.3
         depW += wgt; depWI += wgt * float(i);
+    }
+    if (g_iterT > 0.0) {   // the extra iteration map() blends in, weighted by t
+        if (g_useRot) z.xyz = g_foldRot * z.xyz;
+        z.xyz = clamp(z.xyz, -g_foldLimit, g_foldLimit) * 2.0 - z.xyz;
+        float r2 = dot(z.xyz, z.xyz);
+        float wgt = exp(-r2 * 3.3333) * g_iterT;
+        depW += wgt; depWI += wgt * g_iterN0;
     }
     return clamp(depWI / max(depW, 1e-6) / 3.3, 0.0, 1.0);   // ~iterations 0..3.3
 }
@@ -315,15 +362,24 @@ void main() {
     g_minR2 = minR * minR;
     g_fixedR2 = fixedR * fixedR;
 
+    // --- Smooth fractal iterations ---
+    float itN = clamp(u_iterations, 0.0, float(MAX_ITER_CAP));
+    g_iterN0 = floor(itN);
+    g_iterT = smoothstep(0.0, 1.0, itN - g_iterN0);
+
     // --- Optional screen kaleidoscope ---
     float kAmt = clamp(u_kaleido, 0.0, 1.0);
     if (kAmt > 0.001) {
-        vec2 ku = kaleido(uv * rot2(iTime * 0.05), float(max(u_kaleidoSegments, 2)));
+        float ks = clamp(u_kaleidoSegments, 2.0, 16.0);
+        float ks0 = floor(ks);
+        float kb = smoothstep(0.0, 1.0, ks - ks0);
+        vec2 kp = uv * rot2(iTime * 0.05);
+        vec2 ku = (kb > 0.0) ? kaleidoBlend(kp, ks0, kb) : kaleido(kp, ks0);
         uv = mix(uv, ku, kAmt);
     }
 
     // --- Camera: fly along a looping path, look slightly ahead ---
-    float T = iTime * 0.05 * u_camSpeed + 0.7;
+    float T = 0.05 * u_camPhase + 0.7;
     vec3 ro = camPath(T);
     vec3 ta = camPath(T + 0.12) + vec3(0.0, g_tunnelR * 0.3 * sin(T * 1.7), 0.0);
     vec3 fw = normalize(ta - ro);
@@ -374,7 +430,7 @@ void main() {
     vec4 trap = g_trap;
     float depthDbg = 0.0;
 
-    float cyc = iTime * u_colorCycle * 0.1;
+    float cyc = u_colorCyclePhase * 0.1;
     vec3 bg = mix(vec3(0.006, 0.006, 0.012), u_secondaryColor * 0.035, 0.5 + 0.5 * uv.y);
     vec3 col = bg;
 

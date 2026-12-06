@@ -28,7 +28,8 @@ uniform vec3 u_primaryColor = vec3(0.10, 0.75, 1.00);   // {"widget":"color", "g
 uniform vec3 u_secondaryColor = vec3(0.55, 1.00, 0.70); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
 uniform vec3 u_accentColor = vec3(1.00, 0.85, 0.40);    // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
-uniform float u_camSpeed = 1.0;       // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0}
+uniform float u_camSpeed = 1.0;       // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app from u_camSpeed (not a slider)
 uniform float u_glow = 1.0;           // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_fog = 1.0;            // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_exposure = 1.0;       // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
@@ -107,7 +108,7 @@ void main() {
     g_twist = 0.02 + 0.04 * clamp(tunnelTwist, 0.0, 1.0);
 
     // Camera: path uses only unmodulated parameters (never a hook)
-    g_camZ = iTime * 1.5 * u_camSpeed;
+    g_camZ = 1.5 * u_camPhase;
     vec3 ro = vec3(0.15 * sin(iTime * 0.3), 0.1 * sin(iTime * 0.23), g_camZ);
     vec3 fwd = normalize(vec3(0.05 * sin(iTime * 0.17), 0.04 * sin(iTime * 0.11), 1.0));
     vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));

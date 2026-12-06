@@ -18,7 +18,8 @@ uniform float u_radius = 0.5;          // {"widget":"slider", "group":"Shape", "
 uniform int u_bands = 128;              // {"widget":"slider", "group":"Shape", "min":4, "max":256, "label":"Bands"}
 uniform float u_bar_height = 0.3;      // {"widget":"slider", "group":"Shape", "min":0.0, "max":1.0, "label":"Bar Height"}
 uniform float u_sensitivity = 3.0;     // {"widget":"slider", "group":"Audio", "min":0.0, "max":10.0, "label":"Sensitivity"}
-uniform float u_spin_speed = 0.2;      // {"widget":"slider", "group":"Motion", "min":-2.0, "max":2.0, "label":"Spin Speed"}
+uniform float u_spin_speed = 0.2;      // {"widget":"slider", "group":"Motion", "min":-2.0, "max":2.0, "label":"Spin Speed", "drivesPhase":"u_spinPhase"}
+uniform float u_spinPhase; // written by the app from u_spin_speed (not a slider)
 uniform float u_kaleidoscope_segments = 12.0; // {"widget":"slider", "group":"Shape", "min":3.0, "max":24.0, "label":"Kaleidoscope"}
 
 // --- Warping & Distortion ---
@@ -43,7 +44,8 @@ uniform float u_iridescence = 0.7;    // {"widget":"slider", "group":"Colour", "
 
 // --- Organic Motion ---
 uniform float u_oscillation_amount = 0.03; // {"widget":"slider", "group":"Motion", "min":0.0, "max":0.2, "label":"Organic Motion"}
-uniform float u_oscillation_speed = 1.2;   // {"widget":"slider", "group":"Motion", "min":0.0, "max":5.0, "label":"Motion Speed"}
+uniform float u_oscillation_speed = 1.2;   // {"widget":"slider", "group":"Motion", "min":0.0, "max":5.0, "label":"Motion Speed", "drivesPhase":"u_oscillationPhase"}
+uniform float u_oscillationPhase; // written by the app from u_oscillation_speed (not a slider)
 uniform float u_organic_flow = 0.1;    // {"widget":"slider", "group":"Motion", "min":0.0, "max":0.5, "label":"Organic Flow"}
 
 // --- Advanced Color Palette ---
@@ -302,7 +304,7 @@ void main() {
     // --- Polar Coordinates & Rotation ---
     float base_angle = atan(uv.y, uv.x) + PI;
     float dist = length(uv);
-    float spinning_angle = base_angle + iTime * u_spin_speed + organicOscillator(iTime, uv, bass, mids, treble) * u_organic_flow;
+    float spinning_angle = base_angle + u_spinPhase + organicOscillator(iTime, uv, bass, mids, treble) * u_organic_flow;
 
     // --- Advanced Bar Calculation ---
     float num_bands = float(u_bands);
@@ -332,9 +334,9 @@ void main() {
     float base_height = u_bar_height * pow(audio_val * u_sensitivity, 2.0);
     
     // Multi-frequency organic oscillation
-    float organic_motion1 = sin(iTime * u_oscillation_speed + band_index * 0.5) * u_oscillation_amount;
-    float organic_motion2 = cos(iTime * u_oscillation_speed * 1.5 + band_index * 0.3) * u_oscillation_amount * 0.5;
-    float organic_motion3 = sin(iTime * u_oscillation_speed * 2.1 + band_index * 0.7) * u_oscillation_amount * 0.25;
+    float organic_motion1 = sin(u_oscillationPhase + band_index * 0.5) * u_oscillation_amount;
+    float organic_motion2 = cos(u_oscillationPhase * 1.5 + band_index * 0.3) * u_oscillation_amount * 0.5;
+    float organic_motion3 = sin(u_oscillationPhase * 2.1 + band_index * 0.7) * u_oscillation_amount * 0.25;
     
     float h = base_height * (1.0 + organic_motion1 + organic_motion2 + organic_motion3);
 

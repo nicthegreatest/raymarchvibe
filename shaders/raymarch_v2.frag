@@ -12,7 +12,8 @@ uniform sampler2D iChannel0;
 uniform vec3 u_primaryColor = vec3(0.0, 0.0, 0.1);      // {"widget":"color", "group":"Colour", "palette":true, "label":"Deep Space"}
 uniform vec3 u_accentColor = vec3(0.0, 1.0, 1.0);       // {"widget":"color", "group":"Colour", "palette":true, "label":"Plasma Color"}
 uniform vec3 u_objectColor = vec3(1.0, 0.0, 0.5);       // {"widget":"color", "group":"Colour", "palette":true, "label":"Core Color"}
-uniform float u_timeSpeed = 0.5;                        // {"widget":"slider", "group":"Motion", "min": 0.0, "max": 2.0, "label": "Warp Speed"}
+uniform float u_timeSpeed = 0.5;                        // {"widget":"slider", "group":"Motion", "min": 0.0, "max": 2.0, "label": "Warp Speed", "drivesPhase":"u_timePhase"}
+uniform float u_timePhase; // written by the app from u_timeSpeed (not a slider)
 uniform float u_detail = 1.0;                           // {"widget":"slider", "group":"Quality", "min": 0.1, "max": 3.0, "label": "Lattice Density"}
 uniform float u_bloom = 0.4;                            // {"widget":"slider", "group":"Look", "min": 0.0, "max": 1.0, "label": "Glow Intensity"}
 // Deliberately minimal x4 retune (normalised 0..1 bands only); per-component retuning of this
@@ -61,7 +62,7 @@ float map(vec3 p) {
     p = mod(p + spacing * 0.5, spacing) - spacing * 0.5;
     
     // Rotate each cell differently based on its ID and time
-    float t = iTime * u_timeSpeed;
+    float t = u_timePhase;
     p.xz *= rot(t * 0.5 + id.y * 0.2);
     p.xy *= rot(t * 0.3 + id.z * 0.2);
     
@@ -92,7 +93,7 @@ void main() {
     
     // --- Camera ---
     // Fly through the lattice
-    float time = iTime * u_timeSpeed;
+    float time = u_timePhase;
     vec3 ro = vec3(0.0, 0.0, time * 2.0); // Moving forward
     
     // Add some camera shake/sway based on audio

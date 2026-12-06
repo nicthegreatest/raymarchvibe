@@ -48,14 +48,16 @@ uniform vec3 u_accentColor = vec3(0.20, 1.0, 0.55);     // {"widget":"color", "g
 
 uniform float u_trip = 1.0;            // {"widget":"slider", "group":"Audio", "label":"Trip Intensity (0 calm, 1 full, 2 insane)", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
 uniform float u_twist = 1.0;           // {"widget":"slider", "group":"Motion", "label":"Twist", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform int u_kaleidoFolds = 6;        // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Folds (0 off)", "min":0, "max":12}
+uniform float u_kaleidoFolds = 6.0;    // {"widget":"slider", "group":"Shape", "label":"Kaleidoscope Folds (0 off)", "min":0.0, "max":12.0, "step":0.01, "smooth":true}
 uniform float u_meltDrip = 1.0;        // {"widget":"slider", "group":"Motion", "label":"Melt / Drip", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
-uniform int u_recursion = 3;           // {"widget":"slider", "group":"Quality", "label":"Recursion Depth", "min":1, "max":5}
+uniform float u_recursion = 3.0;       // {"widget":"slider", "group":"Quality", "label":"Recursion Depth", "min":1.0, "max":5.0, "step":0.01, "smooth":true}
 uniform float u_patternIntensity = 1.0; // {"widget":"slider", "group":"Look", "label":"Pattern Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_chromaticAb = 1.0;     // {"widget":"slider", "group":"Look", "label":"Chromatic Aberration", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_hueCycle = 0.5;        // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
+uniform float u_hueCycle = 0.5;        // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "step":0.01, "smooth":true, "drivesPhase":"u_hueCyclePhase"}
+uniform float u_hueCyclePhase; // written by the app from u_hueCycle (not a slider)
 
-uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
+uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app from u_camSpeed (not a slider)
 uniform float u_bayLength = 3.4;       // {"widget":"slider", "group":"Shape", "label":"Bay Length", "min":2.4, "max":5.0, "step":0.01, "smooth":true}
 uniform float u_naveWidth = 2.6;       // {"widget":"slider", "group":"Shape", "label":"Nave Width (half)", "min":1.8, "max":3.6, "step":0.01, "smooth":true}
 uniform float u_naveHeight = 6.0;      // {"widget":"slider", "group":"Shape", "label":"Nave Height (springing)", "min":4.0, "max":9.0, "step":0.01, "smooth":true}
@@ -94,7 +96,7 @@ float g_T, g_Tc;                     // trip intensity (audio-boosted), clamped 
 float g_twist, g_roll, g_kAmt, g_kN, g_kOn, g_kC, g_breath, g_ripple, g_melt, g_dispL;
 float g_shaftGain;
 float g_hue, g_mids, g_treb, g_snap, g_patI, g_ca, g_glassN;
-int g_rec;
+float g_rec;               // recursion depth, float so a drag morphs (SHADER_TECHNIQUES.md 9.15)
 // set by map()
 float g_stepFac;
 float g_glassD;
@@ -210,9 +212,23 @@ vec3 warp(vec3 p, out float twistAng) {
     if (g_kAmt > 0.0) {
         float wk = g_kAmt * smoothstep(g_kOn, g_kOn + KRAMP, abs(dz));
         if (wk > 0.0) {
-            float seg = TAU / g_kN;
-            float af = a - g_kC;
-            af = abs(mod(af + 0.5 * seg, seg) - 0.5 * seg) + g_kC;
+            // g_kN = slider folds + the deliberate beat snap (whole 0 or 2).
+            // A fractional slider value blends the folded angle of floor(kN)
+            // and floor(kN)+1 wedges (each with its own centre); whole numbers
+            // skip the blend. The blend is 1-Lipschitz in angle, so the
+            // shear bound S below still holds.
+            float kN0 = floor(g_kN);
+            float kB = smoothstep(0.0, 1.0, g_kN - kN0);
+            float seg = TAU / kN0;
+            float kC0 = 1.99 - 0.25 * seg;
+            float af = a - kC0;
+            af = abs(mod(af + 0.5 * seg, seg) - 0.5 * seg) + kC0;
+            if (kB > 0.0) {
+                float seg1 = TAU / (kN0 + 1.0);
+                float kC1 = 1.99 - 0.25 * seg1;
+                float af1 = abs(mod(a - kC1 + 0.5 * seg1, seg1) - 0.5 * seg1) + kC1;
+                af = mix(af, af1, kB);
+            }
             vec2 qf = r * vec2(sin(af), -cos(af));
             qr = mix(qr, qf, wk);
             S += g_kAmt * r * 1.5 / KRAMP * step(abs(dz), g_kOn + KRAMP);
@@ -236,15 +252,24 @@ float windowSDF(float v, float y) {
 
 // Recursive tracery: pointed arch outline, an oculus in its head, then two
 // half-size arches inside it, recursively. Returns distance to the lines.
-float archNest(float x, float y, float w, float ys, int depth) {
+// depth is a float: levels 0..floor(depth) are drawn in full, and level
+// floor(depth)+1 fades in with fract(depth) (its line distance is pushed out by
+// up to ORN_FADE, which is past the widest glow, so it is invisible at 0).
+const float ORN_FADE = 0.1;
+float archNest(float x, float y, float w, float ys, float depth) {
     float d = 1e3;
+    float dn0 = floor(depth);
+    float dt = smoothstep(0.0, 1.0, depth - dn0);
     for (int i = 0; i < 6; i++) {
-        if (i > depth) break;
+        if (float(i) > dn0 + 1.0) break;
+        bool partialLevel = float(i) > dn0;
+        if (partialLevel && dt <= 0.0) break;
         float R = w * (1.0 + g_sharp);
         float ax = abs(x);
         float o = (y < ys) ? abs(ax - w) : abs(length(vec2(ax - (w - R), y - ys)) - R);
         float hh = sqrt(max(R * R - (R - w) * (R - w), 0.0));
         if (i > 0) o = min(o, abs(length(vec2(ax, y - (ys + hh * 0.32))) - w * 0.42));
+        if (partialLevel) o += (1.0 - dt) * ORN_FADE;
         d = min(d, o);
         x = ax - w * 0.5;
         w *= 0.5;
@@ -477,11 +502,17 @@ vec2 ashlar(vec3 p, vec3 n) {
 float filigree(vec2 c) {
     vec2 p = vec2(mod(c.x, g_B) - 0.5 * g_B, mod(c.y + g_time * 0.12, 2.0) - 1.0);
     float d = 1e3, s = 1.0;
+    float rn0 = floor(g_rec);
+    float rt = smoothstep(0.0, 1.0, g_rec - rn0);
     for (int i = 0; i < 6; i++) {
-        if (i > g_rec) break;
+        if (float(i) > rn0 + 1.0) break;
+        bool partialLevel = float(i) > rn0;     // the newest level fades in
+        if (partialLevel && rt <= 0.0) break;
         p = abs(p) - vec2(0.40, 0.30);
         p = rot2(0.55 + 0.18 * sin(g_time * 0.23 + float(i) * 1.3)) * p;
-        d = min(d, (abs(p.x) + max(abs(p.y) - 0.30, 0.0)) / s);
+        float seg = (abs(p.x) + max(abs(p.y) - 0.30, 0.0)) / s;
+        if (partialLevel) seg += (1.0 - rt) * ORN_FADE;
+        d = min(d, seg);
         p *= 1.7;
         s *= 1.7;
     }
@@ -535,7 +566,7 @@ vec3 ornament(vec3 q, float mat, float caOff) {
             float P = g_B * 0.25;
             float ax = mod(c.x, P) - 0.5 * P;
             float ay = mod(c.y + g_time * 0.25, 1.6);
-            float ad = archNest(ax, ay, P * 0.42, 0.9, g_rec - 1);
+            float ad = archNest(ax, ay, P * 0.42, 0.9, g_rec - 1.0);
             e += trippy(c.x * 0.1 + c.y * 0.2 + g_time * 0.1) * exp(-ad * 70.0) * 0.45;
         }
     }
@@ -604,7 +635,7 @@ void main() {
     g_Tc = clamp(g_T, 0.0, 1.0);
 
     // ---- colour: palette drives the base hues; cycle + beat hue jump
-    g_hue = iTime * 0.25 * clamp(u_hueCycle, 0.0, 2.0) * smoothstep(0.0, 0.3, g_T) + g_snap * 2.2 * g_Tc;
+    g_hue = 0.25 * u_hueCyclePhase * smoothstep(0.0, 0.3, g_T) + g_snap * 2.2 * g_Tc;
     g_colP = hueShift(u_primaryColor, g_hue);
     g_colS = hueShift(u_secondaryColor, g_hue);
     g_colA = hueShift(u_accentColor, g_hue);
@@ -612,17 +643,20 @@ void main() {
     // ---- warp parameters
     g_twist = 0.045 * clamp(u_twist, 0.0, 3.0) * g_T * (1.0 + 0.6 * min(mids * mids, 1.5));
     g_roll = 0.35 * g_Tc * sin(iTime * 0.07) * clamp(u_twist, 0.0, 3.0) / max(clamp(u_twist, 0.0, 3.0), 1.0);
-    float folds = float(clamp(u_kaleidoFolds, 0, 12));
-    g_kAmt = (folds >= 2.0) ? smoothstep(0.25, 0.9, g_T) : 0.0;
+    float folds = clamp(u_kaleidoFolds, 0.0, 12.0);
+    // Off below 1 fold, fades in between 1 and 2 (used to switch on at 2).
+    g_kAmt = smoothstep(0.0, 1.0, clamp(folds - 1.0, 0.0, 1.0)) * smoothstep(0.25, 0.9, g_T);
+    // Deliberate beat snap: a hit adds 2 whole folds at once. Kept on purpose;
+    // only the slider part of g_kN is smooth (warp() blends fractional folds).
     g_kN = max(folds + 2.0 * floor(g_snap * 1.99), 2.0);
     g_kOn = max(mix(22.0, 6.0, clamp(g_T - 1.0, 0.0, 1.0)) - 12.0 * g_snap * g_Tc, 3.0);
-    g_kC = 1.99 - 0.25 * TAU / g_kN;           // fold wedge centred on the window direction
+    g_kC = 1.99 - 0.25 * TAU / g_kN;           // fold wedge centred on the window direction (warp() now derives its own per wedge count)
     g_breath = min(0.04 * g_T * (1.0 + 1.3 * bass * bass + 0.5 * level), 0.18);
     g_ripple = min(0.03 * g_T * (1.0 + 1.2 * bass * bass), 0.12);
     g_melt = clamp(u_meltDrip, 0.0, 2.0) * g_T;
     g_melt = min(g_melt, 2.5);
     g_dispL = 1.0 + 3.0 * g_ripple + 0.07 * g_melt * 1.5 * 3.0;
-    g_rec = clamp(u_recursion, 1, 5);
+    g_rec = clamp(u_recursion, 1.0, 5.0);
     g_patI = clamp(u_patternIntensity, 0.0, 3.0) * g_Tc * (0.7 + 0.9 * min(mids, 1.5)) * (g_T > 1.0 ? g_T : 1.0);
     g_ca = clamp(u_chromaticAb, 0.0, 3.0) * g_Tc * (0.5 + 1.2 * min(treb * treb, 1.5)) * (1.0 + 1.5 * g_snap);
     g_glassN = 6.0 + 2.0 * floor(g_snap * 1.99);
@@ -633,7 +667,7 @@ void main() {
     float glide = 1.1 * clamp(u_camSpeed, 0.0, 3.0);
     float surgeSig = 0.5 * (Lb + bandLevel(iAudioBandsAtt.y, WIN_MID.x, WIN_MID.y, sens));
     float surgeA = 0.42 * clamp(u_bassSurge, 0.0, 2.0) * min(react, 1.0) * glide;
-    g_camZ = iTime * glide + surgeA * surgeSig;
+    g_camZ = 1.1 * u_camPhase + surgeA * surgeSig;
     float T = iTime;
 
     // slow melting of the whole image (applied to the view ray only)

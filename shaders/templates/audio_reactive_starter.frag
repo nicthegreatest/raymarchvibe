@@ -41,7 +41,8 @@ uniform vec3 u_secondaryColor = vec3(0.15, 0.45, 1.0); // {"widget":"color", "gr
 uniform vec3 u_accentColor = vec3(0.9, 0.2, 1.0);      // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
 uniform float u_trip = 1.0;           // {"widget":"slider", "group":"Audio", "label":"Trip Intensity", "min":0.0, "max":2.0, "smooth":true}
-uniform float u_camSpeed = 1.0;       // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "smooth":true}
+uniform float u_camSpeed = 1.0;       // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "smooth":true, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app from u_camSpeed (not a slider)
 uniform float u_glow = 1.0;           // {"widget":"slider", "group":"Look", "label":"Glow", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_audioReact = 1.0;     // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "smooth":true}
 uniform float u_audioSens = 0.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Sensitivity (octaves)", "min":-3.0, "max":3.0, "smooth":true}
@@ -49,7 +50,8 @@ uniform float u_beatThreshold = 0.45; // {"widget":"slider", "group":"Audio", "l
 uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "group":"Audio", "label":"Pulse Intensity", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_fog = 1.0;            // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "smooth":true}
 uniform float u_exposure = 1.0;       // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "smooth":true}
-uniform float u_hueCycle = 0.3;       // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true}
+uniform float u_hueCycle = 0.3;       // {"widget":"slider", "group":"Colour", "label":"Hue Cycle Speed", "min":0.0, "max":2.0, "smooth":true, "drivesPhase":"u_hueCyclePhase"}
+uniform float u_hueCyclePhase; // written by the app from u_hueCycle (not a slider)
 uniform int u_maxSteps = 120;         // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":32, "max":200}
 uniform int u_debugView = 0;          // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters)", "min":0, "max":1}
 
@@ -234,7 +236,7 @@ void main() {
     // =======================================================================
 
     // ---- palette + hue cycle + beat hue jump
-    float hue = iTime * 0.25 * u_hueCycle * Tc + hueJump * 1.5 * Tc;
+    float hue = 0.25 * u_hueCyclePhase * Tc + hueJump * 1.5 * Tc;
     g_colP = hueShift(u_primaryColor, hue);
     g_colS = hueShift(u_secondaryColor, hue);
     g_colA = hueShift(u_accentColor, hue);
@@ -249,7 +251,7 @@ void main() {
     //  A * level recedes slower than the glide when A < glide; SHADERS.md 9.12)
     float glide = 1.5 * u_camSpeed;
     float surge = camSurge * 0.6 * glide;
-    g_camZ = iTime * glide + surge;
+    g_camZ = 1.5 * u_camPhase + surge;
     vec3 ro = vec3(0.15 * sin(iTime * 0.3), 0.1 * sin(iTime * 0.23), g_camZ);  // sway << CLEAR_R
     vec3 fwd = normalize(vec3(0.05 * sin(iTime * 0.17), 0.04 * sin(iTime * 0.11), 1.0));
     vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));

@@ -27,11 +27,13 @@ uniform vec4 iAudioBands;      // raw: x=bass, y=mids, z=treble, w=overall (0..1
 uniform vec4 iAudioBandsAtt;   // enveloped: same layout (0..1)
 
 // --- UI Controls ---
-uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":4.0, "step":0.01, "smooth":true}
+uniform float u_camSpeed = 1.0;        // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":4.0, "step":0.01, "smooth":true, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app from u_camSpeed (not a slider)
 uniform float u_camHeight = 4.0;       // {"widget":"slider", "group":"Camera", "label":"Camera Height", "min":3.3, "max":14.0, "step":0.01, "smooth":true}
 uniform float u_tubeRadius = 0.05;     // {"widget":"slider", "group":"Shape", "label":"Tube Radius (rel. to cell)", "min":0.02, "max":0.16, "step":0.001, "smooth":true}
 uniform float u_cellScale = 1.0;       // {"widget":"slider", "group":"Shape", "label":"Grid Cell Size", "min":0.5, "max":2.0, "step":0.01, "smooth":true}
-uniform float u_pulseSpeed = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Pulse Speed", "min":0.0, "max":4.0, "step":0.01, "smooth":true}
+uniform float u_pulseSpeed = 1.0;      // {"widget":"slider", "group":"Motion", "label":"Pulse Speed", "min":0.0, "max":4.0, "step":0.01, "smooth":true, "drivesPhase":"u_pulsePhase"}
+uniform float u_pulsePhase; // written by the app from u_pulseSpeed (not a slider)
 uniform float u_pulseDensity = 0.6;    // {"widget":"slider", "group":"Shape", "label":"Pulse Density", "min":0.2, "max":4.0, "step":0.01, "smooth":true}
 uniform float u_pulseLength = 0.25;    // {"widget":"slider", "group":"Shape", "label":"Pulse Length", "min":0.05, "max":0.8, "step":0.01, "smooth":true}
 uniform float u_audioReact = 1.0;      // {"widget":"slider", "group":"Audio", "label":"Audio Reactivity", "min":0.0, "max":2.0, "step":0.01, "smooth":true}
@@ -39,7 +41,8 @@ uniform float u_beatThreshold = 0.45;  // {"widget":"slider", "group":"Audio", "
 uniform float u_glowIntensity = 1.0;   // {"widget":"slider", "group":"Look", "label":"Glow Intensity", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_fogDensity = 0.035;    // {"widget":"slider", "group":"Look", "label":"Haze / Fog Density", "min":0.0, "max":0.15, "step":0.001, "smooth":true}
 uniform float u_sparkle = 1.0;         // {"widget":"slider", "group":"Audio", "label":"Treble Sparkle", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_colorCycle = 0.1;      // {"widget":"slider", "group":"Colour", "label":"Colour Cycle Speed", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_colorCycle = 0.1;      // {"widget":"slider", "group":"Colour", "label":"Colour Cycle Speed", "min":0.0, "max":1.0, "step":0.01, "smooth":true, "drivesPhase":"u_colorCyclePhase"}
+uniform float u_colorCyclePhase; // written by the app from u_colorCycle (not a slider)
 uniform int u_maxSteps = 100;          // {"widget":"slider", "group":"Quality", "label":"Max Raymarch Steps", "min":40, "max":200}
 
 // Palette (primary generates, secondary/accent sync)
@@ -211,7 +214,7 @@ float march(vec3 ro, vec3 rd, int maxSteps, float pixel, out vec3 haze, out bool
         vec2 m = map(p);
         float d = m.x;
         if (m.y == MAT_TUBE || m.y == MAT_VIA) {
-            vec3 c = (m.y == MAT_VIA) ? u_accentColor : tubeColor(g_segId + iTime * u_colorCycle * 0.1);
+            vec3 c = (m.y == MAT_VIA) ? u_accentColor : tubeColor(g_segId + u_colorCyclePhase * 0.1);
             float w = exp(-max(d, 0.0) * 25.0);
             haze += c * w * (0.15 + 3.0 * g_pulse) * 0.004;
         }
@@ -295,13 +298,13 @@ void main() {
     float cs = clamp(u_cellScale, 0.5, 2.0);
     g_R = clamp(u_tubeRadius, 0.02, 0.16);   // relative to the cell size
     // Pulse clock: smoothed bass speeds pulses up (bounded)
-    g_time = iTime * u_pulseSpeed * 0.6 * (1.0 + 0.8 * min(bassAtt, 1.5));
+    g_time = u_pulsePhase * 0.6 * (1.0 + 0.8 * min(bassAtt, 1.5));
     g_density = u_pulseDensity;
     g_len = clamp(u_pulseLength, 0.05, 0.95);
-    float cyc = iTime * u_colorCycle * 0.1;
+    float cyc = u_colorCyclePhase * 0.1;
 
     // --- Camera: glide + bank overhead, always above the city ---
-    float T = iTime * 0.6 * u_camSpeed / cs;
+    float T = 0.6 * u_camPhase / cs;
     float camY = max(u_camHeight / cs, CAM_MIN_Y);
     vec3 ro = vec3(T, camY + 0.3 * sin(iTime * 0.21), 5.0 * sin(T * 0.11) + 2.5 * sin(T * 0.047 + 1.0));
     vec3 ro2 = vec3(T + 0.5, 0.0, 5.0 * sin((T + 0.5) * 0.11) + 2.5 * sin((T + 0.5) * 0.047 + 1.0));

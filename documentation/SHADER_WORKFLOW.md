@@ -35,6 +35,8 @@ Requirements:
   Fog, Glow, Exposure, Camera Speed (u_camSpeed), shape controls>. Give every slider min/max.
 - Give every slider and colour uniform a "group" (Colour, Look, Shape, Motion, Camera, Audio, Quality, Debug or Other; SHADERS.md 4.1),
   then run: python3 tools/tag_slider_groups.py --apply <file> and --check.
+- Recursion, iteration and kaleidoscope-segment sliders are floats that blend
+  smoothly (SHADER_TECHNIQUES.md 9.15). Do not use int(n) as a loop or fold count.
 - Add a preview slider "Preview Pulse" (u_previewPulse, 0..1, default 0) so I can judge motion.
 - Leave audio hooks per SHADERS.md section 6: one float per element that could react to music
   (e.g. bubblePulse, ribbonTwist, starSparkle, flash), declared together in an
@@ -42,7 +44,9 @@ Requirements:
   line ending with:  // AUDIO_HOOK: <name> - <what it drives, sensible range>
   Apply each hook where it belongs, clamped and bounded so its maximum is camera-safe.
   All hooks = 0 must be the finished look.
-- Rules: never multiply iTime by u_speed and never name a slider u_speed; treat step-exhausted
+- Rules: never multiply iTime by u_speed and never name a slider u_speed (SHADERS.md 4.4);
+  other rate sliders (camera, pulse, hue, pan, …) use a drivesPhase uniform, not iTime * rate;
+  treat step-exhausted
   rays as hits; weight glow by step length; guard atan(0,0) and divisions; constant loop bounds;
   camera path independent of hooks and clear of geometry; compute per-frame values once in main().
 - Textures (only if the brief needs them): follow TEXTURES.md. Say which textures and which iChannel
@@ -73,6 +77,7 @@ Look at it at default settings, then sweep Preview Pulse 0 → 1 and every slide
 
 - [ ] Compiles in the app with no errors; default view is already good (no slider fiddling needed)
 - [ ] Perform panel sections make sense; `python3 tools/tag_slider_groups.py --check` passes (every slider has a `"group"`)
+- [ ] Recursion, iteration and kaleidoscope-segment sliders morph smoothly between whole numbers; they do not snap (`SHADER_TECHNIQUES.md` 9.15)
 - [ ] Stop-and-stare: interesting at first glance and after 30+ seconds; scene evolves
 - [ ] Multiple depth layers / atmosphere; no flat or empty frame areas
 - [ ] Surface detail matches the 9.14 quality reference (`inspiration/quality_ref_cathedral_v2_ornament.png`)
@@ -80,7 +85,8 @@ Look at it at default settings, then sweep Preview Pulse 0 → 1 and every slide
 - [ ] Sophisticated palette (no pure primaries); palette sync looks good when Gradient Mode is on
 - [ ] No cracks, black/NaN pixels, sky leaking through folds, milky glow washout
 - [ ] Camera never clips into geometry, including at slider extremes and Preview Pulse = 1
-- [ ] Motion is organic (no obvious loops, no jitter); Camera Speed behaves; `u_speed` not used
+- [ ] Motion is organic (no obvious loops, no jitter); Camera Speed behaves; `u_speed` not used as a camera or local rate (it is only for a global clock, and then the shader writes plain `iTime`, never `iTime * u_speed`; `SHADERS.md` 4.4)
+- [ ] Rate sliders such as camera, pulse, hue or pan speed use a `drivesPhase` uniform, not `iTime * rate` (`SHADERS.md` 4.4)
 - [ ] Preview Pulse moves each hooked element in a way that would look good on a beat
 - [ ] Every element that should react has a hook with a clear `AUDIO_HOOK:` marker and range
 - [ ] FPS within budget at default Quality (SHADERS.md 11.2); Quality slider trades speed for detail
@@ -167,6 +173,7 @@ In this shader, change only the scale/range of hook <name> from <x> to <y> (or i
 
 - [ ] `glslangValidator -S frag file.frag` passes
 - [ ] New sliders carry a `"group"`: `python3 tools/tag_slider_groups.py --apply file.frag`, then `--check` passes
+- [ ] Recursion, iteration and kaleidoscope-segment sliders are floats that blend smoothly (SHADER_TECHNIQUES.md 9.15); `--check` has no WARNING for those names
 - [ ] Diff touches only: uniforms/helper added, hooks block right-hand sides, Debug View, Preview Pulse removal
 - [ ] With Audio Link off it matches the stage-1 screenshot
 - [ ] Texture detail that reacts to music (grime contrast, scroll amount) goes through a hook (`TEXTURES.md` recipe 7); with Audio Link off the texture look is unchanged
@@ -194,6 +201,6 @@ Details in `AUDIO_REACTIVITY.md` section T.
 1. **Default:** save the finished file as `shaders/templates/<descriptive_name>.frag` and stop. It can be loaded from the app (or with `./RaymarchVibe -load=shaders/templates/<name>.frag`). Shader-only edits need the shader copy step from the README (`cmake -E copy_directory ../shaders shaders` in `build/`).
 2. **Only if Nic explicitly asks** to add it to the *Add Node* menu: add a factory declaration in `include/NodeTemplates.h`, implement it in `src/NodeTemplates.cpp`, and add an `ImGui::MenuItem` in `RenderNodeEditorWindow` (`src/main.cpp`) that calls `CreateAndPlaceNode(RaymarchVibe::NodeTemplates::CreateMyNewEffect(), popup_pos);`. Ask first: "I have created the shader file. Would you like me to add it to the Add Node menu?"
 
-Before delivering, run `python3 tools/tag_slider_groups.py --check`: every slider and colour uniform must carry an explicit `"group"` (SHADERS.md 4.1).
+Before delivering, run `python3 tools/tag_slider_groups.py --check`: every slider and colour uniform must carry an explicit `"group"` (SHADERS.md 4.1). Recursion, iteration and kaleidoscope-segment sliders must blend smoothly (SHADER_TECHNIQUES.md 9.15); `--check` warns if one is still an `int` or used as `int(...)`.
 
 A shader that needs a library texture declares it as the sampler's default (`TEXTURES.md` 2) and names the texture in its header comment; the user can override it in Perform ▸ Textures. The shader must still run if the texture is missing.

@@ -33,8 +33,9 @@ uniform vec3 u_primaryColor = vec3(0.85, 0.55, 0.25);   // {"widget":"color", "g
 uniform vec3 u_secondaryColor = vec3(0.20, 0.45, 0.85); // {"widget":"color", "group":"Colour", "palette":true, "label":"Secondary Color"}
 uniform vec3 u_accentColor = vec3(1.0, 0.35, 0.65);     // {"widget":"color", "group":"Colour", "palette":true, "label":"Accent Color"}
 
-uniform float u_camSpeed = 1.0;      // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
-uniform int u_iterations = 5;        // {"widget":"slider", "group":"Quality", "label":"Iterations", "min":2, "max":7}
+uniform float u_camSpeed = 1.0;      // {"widget":"slider", "group":"Camera", "label":"Camera Speed", "min":0.0, "max":3.0, "step":0.01, "smooth":true, "drivesPhase":"u_camPhase"}
+uniform float u_camPhase; // written by the app from u_camSpeed (not a slider)
+uniform float u_iterations = 5.0;    // {"widget":"slider", "group":"Quality", "label":"Iterations", "min":2.0, "max":7.0, "step":0.01, "smooth":true}
 uniform float u_ifsScale = 3.0;      // {"widget":"slider", "group":"Shape", "label":"IFS Scale", "min":2.4, "max":3.4, "step":0.01, "smooth":true}
 uniform float u_offsetXY = 1.0;      // {"widget":"slider", "group":"Shape", "label":"Fold Offset XY", "min":0.6, "max":1.4, "step":0.01, "smooth":true}
 uniform float u_offsetZ = 1.0;       // {"widget":"slider", "group":"Shape", "label":"Fold Offset Z", "min":0.4, "max":1.6, "step":0.01, "smooth":true}
@@ -51,7 +52,8 @@ uniform float u_pulseIntensity = 1.0; // {"widget":"slider", "group":"Audio", "l
 uniform float u_depthGlow = 1.0;     // {"widget":"slider", "group":"Look", "label":"Depth Glow", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_fog = 1.0;           // {"widget":"slider", "group":"Look", "label":"Fog", "min":0.0, "max":3.0, "step":0.01, "smooth":true}
 uniform float u_exposure = 1.0;      // {"widget":"slider", "group":"Look", "label":"Exposure", "min":0.3, "max":3.0, "step":0.01, "smooth":true}
-uniform float u_colorCycle = 0.0;    // {"widget":"slider", "group":"Colour", "label":"Colour Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true}
+uniform float u_colorCycle = 0.0;    // {"widget":"slider", "group":"Colour", "label":"Colour Cycle", "min":0.0, "max":1.0, "step":0.01, "smooth":true, "drivesPhase":"u_colorCyclePhase"}
+uniform float u_colorCyclePhase; // written by the app from u_colorCycle (not a slider)
 uniform int u_maxSteps = 110;        // {"widget":"slider", "group":"Quality", "label":"Max Steps", "min":48, "max":200}
 uniform int u_debugView = 0;         // {"widget":"slider", "group":"Debug", "label":"Debug View (0 off, 1 meters, 2 depth)", "min":0, "max":2}
 
@@ -78,6 +80,11 @@ const float CORE_R = 0.26;
 mat3 g_rot;
 float g_scale;
 vec3 g_offset;
+// Smooth iterations (SHADER_TECHNIQUES.md 9.15), set once per frame in main()
+float g_iterN0;    // full KIFS steps, floor(u_iterations)
+float g_iterT;     // partial last step, smoothstep(fract); 0 at whole numbers
+mat3 g_rotT;       // the fold rotation at angle * t
+float g_scaleT;    // mix(1, g_scale, t)
 float g_coreR;
 
 // --------------------------------------------------------------------------
@@ -167,13 +174,32 @@ void kifsStep(inout vec3 p) {
     if (p.z < -h) p.z += g_offset.z * (g_scale - 1.0);
 }
 
+// The same step eased in from identity by g_iterT: mirror, sort swaps,
+// rotation angle, scale and the z shift all grow with t. At t = 1 it is
+// kifsStep(); every part is 1-Lipschitz apart from the tracked scale.
+void kifsStepPartial(inout vec3 p) {
+    float t = g_iterT;
+    p = mix(p, abs(p), t);
+    if (p.x < p.y) p.xy = mix(p.xy, p.yx, t);
+    if (p.x < p.z) p.xz = mix(p.xz, p.zx, t);
+    if (p.y < p.z) p.yz = mix(p.yz, p.zy, t);
+    p = g_rotT * p;
+    p = p * g_scaleT - g_offset * (g_scaleT - 1.0);
+    float h = 0.5 * g_offset.z * (g_scaleT - 1.0);
+    if (p.z < -h) p.z += g_offset.z * (g_scaleT - 1.0);
+}
+
 float kifs(vec3 pos) {
     vec3 p = (pos - KCENTER) / KSIZE;
     float s = 1.0;
     for (int i = 0; i < MAX_ITER; i++) {
-        if (i >= u_iterations) break;
+        if (float(i) >= g_iterN0) break;
         kifsStep(p);
         s *= g_scale;
+    }
+    if (g_iterT > 0.0) {
+        kifsStepPartial(p);
+        s *= g_scaleT;
     }
     return sdBox(p, vec3(1.0)) / s * KSIZE;
 }
@@ -185,15 +211,22 @@ float kifs(vec3 pos) {
 float kifsDepth(vec3 pos, float tol) {
     vec3 p = (pos - KCENTER) / KSIZE;
     float s = 1.0;
-    float n = float(max(u_iterations, 1));
+    float n = max(g_iterN0 + g_iterT, 1.0);
+    // levels = full steps, plus the partial step when t > 0
+    int levels = int(g_iterN0) + ((g_iterT > 0.0) ? 1 : 0);
     if (abs(sdBox(p, vec3(1.0))) * KSIZE < tol) return 0.0;
     for (int i = 0; i < MAX_ITER; i++) {
-        if (i >= u_iterations) break;
-        kifsStep(p);
-        s *= g_scale;
+        if (i >= levels) break;
+        if (float(i) < g_iterN0) {
+            kifsStep(p);
+            s *= g_scale;
+        } else {
+            kifsStepPartial(p);
+            s *= g_scaleT;
+        }
         float di = sdBox(p, vec3(1.0)) / s * KSIZE;
-        if (abs(di) < tol) return float(i + 1) / n;
-        if (i + 1 >= u_iterations && di < -tol) return 0.0;
+        if (abs(di) < tol) return min(float(i + 1) / n, 1.0);
+        if (i + 1 >= levels && di < -tol) return 0.0;
     }
     return 0.5;   // rotated folds break exact nesting: unmatched faces count as middle
 }
@@ -327,7 +360,7 @@ void main() {
     vec2 uv = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;
 
     // ---- palette (optional slow hue cycle)
-    float hue = iTime * 0.08 * u_colorCycle;
+    float hue = 0.08 * u_colorCyclePhase;
     vec3 colP = hueShift(u_primaryColor, hue);
     vec3 colS = hueShift(u_secondaryColor, hue);
     vec3 colA = hueShift(u_accentColor, hue);
@@ -354,6 +387,12 @@ void main() {
     g_rot = rotY(aA) * rotX(aB) * rotZ(aC);
     g_scale = clamp(u_ifsScale, 2.2, 3.6);
     g_offset = vec3(u_offsetXY, u_offsetXY, u_offsetZ);
+    // smooth iterations: floor(n) full steps plus one partial step
+    float itN = clamp(u_iterations, 1.0, float(MAX_ITER));
+    g_iterN0 = floor(itN);
+    g_iterT = smoothstep(0.0, 1.0, itN - g_iterN0);
+    g_rotT = rotY(aA * g_iterT) * rotX(aB * g_iterT) * rotZ(aC * g_iterT);
+    g_scaleT = mix(1.0, g_scale, g_iterT);
     g_coreR = CORE_R * (1.0 + 0.25 * min(level, 1.5));
 
     // ---- beat-synced pulses from the core
@@ -374,7 +413,7 @@ void main() {
     }
 
     // ---- camera: orbit the ring nave, drifting in and out, looking toward the sanctum
-    float T = iTime * clamp(u_camSpeed, 0.0, 3.0);
+    float T = u_camPhase;
     float ang = T * 0.055;
     float rad = NAVE_R + 0.32 * sin(T * 0.021);
     vec3 ro = vec3(cos(ang) * rad, 0.72 + 0.22 * sin(T * 0.033), sin(ang) * rad);

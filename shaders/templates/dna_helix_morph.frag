@@ -12,7 +12,7 @@ uniform sampler2D iChannel0;
 // --- UI Controls ---
 uniform float u_radius = 0.5; // {"widget":"slider", "group":"Shape", "min":0.1, "max":2.0, "default":0.5}
 uniform float u_twist = 4.0; // {"widget":"slider", "group":"Motion", "min":0.1, "max":10.0, "default":4.0}
-uniform float u_speed = 0.5; // {"widget":"slider", "group":"Motion", "min":0.0, "max":2.0, "default":0.5}
+uniform float u_speed = 0.25; // {"widget":"slider", "group":"Motion", "min":0.0, "max":2.0, "default":0.25}
 uniform vec3 u_color1 = vec3(0.1, 0.5, 1.0); // {"widget":"color", "group":"Colour", "default":[0.1, 0.5, 1.0]}
 uniform vec3 u_color2 = vec3(1.0, 0.2, 0.8); // {"widget":"color", "group":"Colour", "default":[1.0, 0.2, 0.8]}
 uniform float u_audio_react = 1.0; // {"widget":"slider", "group":"Audio", "min":0.0, "max":10.0, "default":1.0}
@@ -73,7 +73,7 @@ void foldPartial(inout vec3 q, inout float total_scale, float scale, float t) {
 // Returns vec2(distance, material_id) as per SHADERS.md spec.
 vec2 dnaHelix(vec3 q, float total_scale) {
     // --- DNA Helix Structure ---
-    float time = iTime * u_speed;
+    float time = iTime;  // u_speed already scales the clock (SHADERS.md 4.4)
     float audio_amp_react = iAudioAmp * u_audio_react;
 
     // The two helices (Material ID 1.0)

@@ -16,7 +16,7 @@ Read this first, whichever assistant or tool you are. It replaces the older `GEM
 
 ## Two kinds of task
 
-- **Shader work:** follow the four-stage workflow in `SHADER_WORKFLOW.md`. Do one stage per request. In particular, do **not** add audio code in a visual pass, and do not change the look in an audio pass. Validate with `glslangValidator -S frag file.frag` before handing over. Every slider/colour uniform needs an explicit `"group"` in its JSON comment: run `python3 tools/tag_slider_groups.py --apply <file>` then `--check` (rules in `SHADERS.md` 4.1).
+- **Shader work:** follow the four-stage workflow in `SHADER_WORKFLOW.md`. Do one stage per request. In particular, do **not** add audio code in a visual pass, and do not change the look in an audio pass. Validate with `glslangValidator -S frag file.frag` before handing over. Every slider/colour uniform needs an explicit `"group"` in its JSON comment: run `python3 tools/tag_slider_groups.py --apply <file>` then `--check` (rules in `SHADERS.md` 4.1). Recursion, iteration and kaleidoscope-segment sliders must blend smoothly (`SHADER_TECHNIQUES.md` 9.15).
 - **C++ / app work:** implement features, fix bugs, refactor, maintain docs. Prioritise stability. **Do not add dependencies or make major architectural changes without the owner's approval.**
 
 ## Project overview

@@ -712,6 +712,191 @@ void TestResetHeldAndToggle() {
     CHECK(midClock.seconds() != 2.0 * 12.0 / 60.0);
 }
 
+// ---- drivesPhase ----------------------------------------------------------
+
+bool Near(double a, double b) {
+    const double d = a - b;
+    return d < 1e-9 && d > -1e-9;
+}
+
+// One node: iTime clock, one phase, and the u_speed / rate it is driven at.
+struct PhaseRig {
+    Session s;
+    ShaderClock clock;
+    ShaderPhases phases;
+    double speed = 1.0;
+    double rate = 2.0;
+
+    PhaseRig() { s.frame.masterOn = true; }
+
+    // What AdvanceClock does: sync, phase step, iTime step.
+    void advance() {
+        const std::vector<ShaderPhaseRate> rates{{"u_camPhase", rate}};
+        const ShaderClockStep step = s.push().step;
+        phases.sync(rates, clock.seconds());
+        phases.apply(step, speed, rates);
+        clock.apply(step, speed);
+    }
+    double phase() const {
+        double v = -1.0;
+        CHECK(phases.value("u_camPhase", v));
+        return v;
+    }
+};
+
+void TestPhaseConstantRateMatchesTime() {
+    PhaseRig r;
+    r.advance();
+    for (int i = 1; i <= 120; ++i) {
+        r.s.frame.playheadSeconds = i * 0.05;
+        r.advance();
+        CHECK(Near(r.phase(), r.clock.seconds() * r.rate));
+    }
+    // u_speed folds in: iTime runs at 3, the phase at 3 * 2.
+    r.speed = 3.0;
+    const double t0 = r.clock.seconds();
+    const double p0 = r.phase();
+    r.s.frame.playheadSeconds += 1.0;
+    r.advance();
+    CHECK(Near(r.clock.seconds() - t0, 3.0));
+    CHECK(Near(r.phase() - p0, 6.0));
+}
+
+void TestPhaseRateChangeDoesNotJump() {
+    PhaseRig r;
+    r.advance();
+    r.s.frame.playheadSeconds = 4.0;
+    r.advance();
+    const double before = r.phase();
+    CHECK(Near(before, 8.0));
+    r.rate = 0.5; // slider drag. No step happens, so nothing moves.
+    r.s.frame.playheadSeconds = 4.0;
+    r.advance();
+    CHECK(Near(r.phase(), before));
+    r.s.frame.playheadSeconds = 6.0;
+    r.advance();
+    CHECK(Near(r.phase(), before + 2.0 * 0.5)); // new slope only
+    CHECK(!Near(r.phase(), r.clock.seconds() * r.rate)); // not rescaled history
+    r.rate = 0.0;
+    r.s.frame.playheadSeconds = 9.0;
+    r.advance();
+    CHECK(Near(r.phase(), before + 1.0)); // zero rate holds
+    r.rate = -1.0;
+    r.s.frame.playheadSeconds = 10.0;
+    r.advance();
+    CHECK(Near(r.phase(), before + 1.0 - 1.0)); // negative rate runs back
+}
+
+void TestPhasePauseBackwardsAndReset() {
+    PhaseRig r;
+    r.advance();
+    r.s.frame.playheadSeconds = 3.0;
+    r.advance();
+    CHECK(Near(r.phase(), 6.0));
+
+    // Pause: wall time passes and the playhead does not.
+    r.s.frame.wallDeltaSeconds = 5.0;
+    r.advance();
+    CHECK(Near(r.phase(), 6.0));
+    r.s.frame.wallDeltaSeconds = 0.0;
+
+    // Scrub or loop wrap back: the phase goes back by the same playhead distance.
+    r.s.frame.playheadSeconds = 1.0;
+    r.advance();
+    CHECK(Near(r.phase(), 2.0));
+    CHECK(Near(r.phase(), r.clock.seconds() * r.rate));
+
+    // Reset: phase = playhead * u_speed * rate, the same rule as iTime.
+    r.speed = 1.5;
+    r.s.frame.playheadSeconds = 2.0;
+    r.s.frame.resetRequested = true;
+    r.advance();
+    CHECK(Near(r.clock.seconds(), 3.0));
+    CHECK(Near(r.phase(), 2.0 * 1.5 * 2.0));
+}
+
+void TestPhaseTickReanchors() {
+    // Recorder tick: 1/60 s per tick, anchored where the speed changed.
+    PhaseRig r;
+    r.s.frame.offlineTake = true;
+    r.s.frame.offlineTick = 0;
+    r.advance();
+    r.s.frame.offlineTick = 60;
+    r.advance();
+    CHECK(Near(r.clock.seconds(), 1.0));
+    CHECK(Near(r.phase(), 2.0));
+    // A rate change re-anchors one tick back, the rule iTime follows for u_speed.
+    // So the new rate covers the current tick, and the move is under a tick of rate.
+    r.rate = 5.0;
+    r.advance();
+    CHECK(Near(r.phase(), 2.0 + (5.0 - 2.0) / 60.0));
+    CHECK(Near(r.clock.seconds(), 1.0));
+    r.s.frame.offlineTick = 120;
+    r.advance();
+    CHECK(Near(r.phase(), 2.0 + (5.0 - 2.0) / 60.0 + 5.0));
+    CHECK(Near(r.clock.seconds(), 2.0));
+}
+
+void TestPhaseSyncAndSeed() {
+    ShaderPhases phases;
+    double v = 0.0;
+    // A phase added mid-run starts level with iTime * rate, so editing a shader to use one does not jump.
+    phases.sync({{"u_a", 2.0}}, 10.0);
+    CHECK(phases.value("u_a", v) && Near(v, 20.0));
+    // Sync is idempotent and does not reseed.
+    phases.apply(ShaderClockStep{ShaderClockStepKind::Delta, 1.0, 0}, 1.0, {{"u_a", 2.0}});
+    phases.sync({{"u_a", 7.0}}, 99.0);
+    CHECK(phases.value("u_a", v) && Near(v, 22.0));
+    // Two targets in one node, and one dropped when its driver goes.
+    phases.sync({{"u_a", 2.0}, {"u_b", 1.0}}, 4.0);
+    CHECK(phases.value("u_b", v) && Near(v, 4.0));
+    phases.sync({{"u_b", 1.0}}, 4.0);
+    CHECK(!phases.value("u_a", v));
+}
+
+PhaseDriverInput Drv(const char* name, const char* type, const char* target) {
+    PhaseDriverInput in;
+    in.name = name;
+    in.glslType = type;
+    in.present = true;
+    in.isString = true;
+    in.target = target;
+    return in;
+}
+
+void TestScanPhaseDrivers() {
+    PhaseDriverInput plain;
+    plain.name = "u_other";
+    plain.glslType = "float";
+
+    PhaseDriverScan ok = ScanPhaseDrivers({plain, Drv("u_camSpeed", "float", "u_camPhase")});
+    CHECK(ok.warnings.empty());
+    CHECK(ok.drivers.size() == 1);
+    CHECK(ok.drivers[0].driver == "u_camSpeed" && ok.drivers[0].target == "u_camPhase");
+
+    // u_speed is refused with a warning.
+    PhaseDriverScan speed = ScanPhaseDrivers({Drv("u_speed", "float", "u_phase")});
+    CHECK(speed.drivers.empty());
+    CHECK(speed.warnings.size() == 1);
+
+    // Wrong type, bad target, self, chain, duplicate target: all ignored with a warning.
+    PhaseDriverInput notString = Drv("u_x", "float", "");
+    notString.isString = false;
+    PhaseDriverScan bad = ScanPhaseDrivers({
+        Drv("u_i", "int", "u_p1"), notString, Drv("u_y", "float", "not an id"),
+        Drv("u_self", "float", "u_self"), Drv("u_a", "float", "u_b"), Drv("u_b", "float", "u_c"),
+        Drv("u_d1", "float", "u_dup"), Drv("u_d2", "float", "u_dup"),
+    });
+    CHECK(bad.drivers.size() == 2); // u_b -> u_c and u_d1 -> u_dup. u_a chains into u_b, so it is refused.
+    CHECK(bad.drivers[0].driver == "u_b");
+    CHECK(bad.drivers[1].driver == "u_d1");
+    CHECK(bad.warnings.size() == 6);
+
+    // Controls with no drivesPhase key are untouched, which keeps old shaders working.
+    CHECK(ScanPhaseDrivers({plain}).drivers.empty());
+    CHECK(ScanPhaseDrivers({plain}).warnings.empty());
+}
+
 } // namespace
 
 void TestShaderClock() {
@@ -726,4 +911,10 @@ void TestShaderClock() {
     TestExample7();
     TestSpeedSignAndNewNodes();
     TestResetHeldAndToggle();
+    TestPhaseConstantRateMatchesTime();
+    TestPhaseRateChangeDoesNotJump();
+    TestPhasePauseBackwardsAndReset();
+    TestPhaseTickReanchors();
+    TestPhaseSyncAndSeed();
+    TestScanPhaseDrivers();
 }

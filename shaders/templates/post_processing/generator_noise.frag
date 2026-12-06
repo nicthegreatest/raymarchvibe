@@ -6,7 +6,8 @@ uniform float iTime;
 
 uniform int   u_mode;       // {"widget":"slider", "group":"Other", "default": 0, "min": 0, "max": 2, "step": 1, "label": "Mode (0=Worley, 1=Simplex, 2=Perlin)"}
 uniform float u_scale;      // {"widget":"slider", "group":"Shape", "default": 5.0, "min": 1.0, "max": 50.0, "step": 1.0, "label": "Scale"}
-uniform float u_timeFactor; // {"widget":"slider", "group":"Motion", "default": 0.2, "min": 0.0, "max": 2.0, "step": 0.05, "label": "Time Factor"}
+uniform float u_timeFactor; // {"widget":"slider", "group":"Motion", "default": 0.2, "min": 0.0, "max": 2.0, "step": 0.05, "label": "Time Factor", "drivesPhase":"u_timeFactorPhase"}
+uniform float u_timeFactorPhase; // written by the app from u_timeFactor (not a slider)
 
 // --- Utility Functions ---
 // Hash two decorrelated pseudo-random values out of a cell coordinate.
@@ -27,7 +28,7 @@ float worley(vec2 uv) {
         for (int x= -1; x <= 1; x++) {
             vec2 neighbor = vec2(float(x),float(y));
             vec2 point = random2(i_uv + neighbor);
-            point = 0.5 + 0.5*sin(iTime * u_timeFactor + 6.2831*point);
+            point = 0.5 + 0.5*sin(u_timeFactorPhase + 6.2831*point);
             vec2 diff = neighbor + point - f_uv;
             float dist = length(diff);
             m_dist = min(m_dist, dist);

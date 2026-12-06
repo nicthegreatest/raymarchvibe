@@ -37,9 +37,14 @@ Usage (run from the repo root):
     python3 tools/tag_slider_groups.py --apply         # write "group" into the .frag files
     python3 tools/tag_slider_groups.py --apply --force # also re-decide sliders that already carry a group
     python3 tools/tag_slider_groups.py --check         # lint: exit 1 if any slider lacks a valid explicit group
+    # --check also prints non-failing WARNINGs for:
+    #   - int (or int()-cast) recursion/iteration/segment/fold sliders that will snap
+    #   - rate sliders still multiplied by iTime (u_speed is already applied to the clock;
+    #     other float rates should use drivesPhase). Vec rates cannot and are skipped.
     python3 tools/tag_slider_groups.py shaders/foo.frag ... # limit to some files/dirs (default: shaders/)
 Add --quiet to print only the summary (and problems).
-Exit code 0 = fine (in --check mode: every slider has a valid group).
+Exit code 0 = fine (in --check mode: every slider has a valid group; snap and rate-time
+warnings do not fail the check).
 """
 import argparse, json, os, re, sys
 
@@ -215,23 +220,362 @@ def collect(paths):
     return sorted(files)
 
 
+# Recursion / iteration / kaleidoscope-segment counts that are still ints (or
+# are passed to int()) will snap when dragged. --check warns; it does not fail.
+# March-step budgets ("Ray Steps", "Max Steps", ...) are not this.
+SNAP_COUNT_RE = re.compile(r"(recursion|iterations?|segments?|folds?)", re.I)
+SNAP_STEP_BUDGET_RE = re.compile(r"\b(max\s*steps?|ray\s*steps?|shadow\s*steps?|march\s*steps?)\b", re.I)
+
+
+def smooth_count_warnings(rel, lines, found):
+    """Non-failing warnings for fold/iteration counts that still snap."""
+    source = "\n".join(lines)
+    out = []
+    for i, m in found:
+        typ, name = m.group(1), m.group(2)
+        try:
+            label = str((json.loads(m.group(4)) or {}).get("label", "") or "")
+        except Exception:
+            label = ""
+        ident = name + " " + label
+        if not SNAP_COUNT_RE.search(ident):
+            continue
+        if SNAP_STEP_BUDGET_RE.search(ident):
+            continue
+        as_int = typ == "int" or re.search(r"\bint\s*\(\s*" + re.escape(name) + r"\s*\)", source)
+        if as_int:
+            why = "is an int slider" if typ == "int" else "is passed to int()"
+            out.append("%s:%d %s: %s, so fractional values snap; use a float and a smooth blend (SHADER_TECHNIQUES.md 9.15)" % (rel, i + 1, name, why))
+    return out
+
+
+# Rate sliders multiplied by iTime jump the phase when dragged. --check warns;
+# it does not fail. u_speed is already applied to the clock (SHADERS.md 4.4).
+# Other rates (camera, pulse, hue, pan, ...) wait for the app's drivesPhase
+# integrator; do not remove those multiplies until that exists.
+RATE_NAME_RE = re.compile(
+    r"(?i)(speed|time[_]?scale|time[_]?factor|time[_]?multiplier|tempo|hueCycle|colorCycle|cloudChurn|linear_velocity)"
+)
+_IDENT_RE = re.compile(r"\b([A-Za-z_]\w*)\b")
+_ASSIGN_RE = re.compile(
+    r"^(?:(?:const\s+)?(?:lowp|mediump|highp)\s+)?(?:(?:float|int|bool|vec2|vec3|vec4|mat2|mat3|mat4)\s+)?([A-Za-z_]\w*)\s*=\s*(.+)$"
+)
+_FUNC_DEF_RE = re.compile(
+    r"^(?:void|float|int|bool|vec2|vec3|vec4|mat2|mat3|mat4)\s+([A-Za-z_]\w*)\s*\((.*)\)\s*\{?\s*$"
+)
+_GLSL_KEYWORDS = {
+    "void", "float", "int", "bool", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4",
+    "const", "in", "out", "inout", "uniform", "varying", "attribute", "struct",
+    "if", "else", "for", "while", "do", "switch", "case", "default", "break",
+    "continue", "return", "discard", "true", "false", "layout", "precision",
+    "lowp", "mediump", "highp", "invariant", "smooth", "flat",
+}
+# Descend into these so clamp(u_camSpeed) still sees the uniform. Other calls
+# are opaque: iTime passed to a function does not make the result a time alias.
+_TRANSPARENT = {
+    "clamp", "mix", "min", "max", "abs", "sign", "floor", "ceil", "fract", "mod", "pow",
+    "exp", "log", "sin", "cos", "tan", "asin", "acos", "atan", "sqrt", "inversesqrt",
+    "length", "distance", "normalize", "dot", "cross", "reflect", "refract",
+    "smoothstep", "step", "saturate", "radians", "degrees", "modf", "trunc",
+    "float", "int", "vec2", "vec3", "vec4", "bool",
+}
+
+
+def _strip_comment_lines(lines):
+    out, in_block = [], False
+    for line in lines:
+        chars, i, n = [], 0, len(line)
+        while i < n:
+            if in_block:
+                if i + 1 < n and line[i:i+2] == "*/":
+                    in_block = False
+                    chars.append("  ")
+                    i += 2
+                else:
+                    chars.append(" " if line[i] not in "\n\r" else line[i])
+                    i += 1
+            elif i + 1 < n and line[i:i+2] == "/*":
+                in_block = True
+                chars.append("  ")
+                i += 2
+            elif i + 1 < n and line[i:i+2] == "//":
+                chars.append(" " * (n - i))
+                break
+            else:
+                chars.append(line[i])
+                i += 1
+        out.append("".join(chars))
+    return out
+
+
+def _additive_terms(expr):
+    terms, depth, start = [], 0, 0
+    for i, c in enumerate(expr):
+        if c in "({[":
+            depth += 1
+        elif c in ")}]":
+            depth = max(0, depth - 1)
+        elif c in "+-" and depth == 0:
+            left = expr[start:i].strip()
+            if left:
+                terms.append(left)
+                start = i + 1
+    tail = expr[start:].strip()
+    if tail:
+        terms.append(tail)
+    return terms
+
+
+def _idents(expr):
+    return set(m.group(1) for m in _IDENT_RE.finditer(expr) if m.group(1) not in _GLSL_KEYWORDS)
+
+
+def _split_args(argstr):
+    args, depth, start = [], 0, 0
+    for i, c in enumerate(argstr):
+        if c in "({[":
+            depth += 1
+        elif c in ")}]":
+            depth = max(0, depth - 1)
+        elif c == "," and depth == 0:
+            args.append(argstr[start:i].strip())
+            start = i + 1
+    tail = argstr[start:].strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _parse_params(paramstr):
+    params = []
+    for raw in _split_args(paramstr):
+        raw = raw.strip()
+        if not raw:
+            continue
+        name = raw.replace(",", " ").split()[-1].lstrip("&*")
+        if name and _IDENT_RE.fullmatch(name):
+            params.append(name)
+    return params
+
+
+def _matching_paren(s, open_idx):
+    depth = 0
+    for i in range(open_idx, len(s)):
+        if s[i] == "(":
+            depth += 1
+        elif s[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _top_level_idents(expr):
+    """Idents in expr, descending into clamp/mix/etc., skipping other calls."""
+    found, i = set(), 0
+    while i < len(expr):
+        m = _IDENT_RE.search(expr, i)
+        if not m:
+            break
+        name, j = m.group(1), m.end()
+        k = j
+        while k < len(expr) and expr[k].isspace():
+            k += 1
+        if k < len(expr) and expr[k] == "(":
+            close = _matching_paren(expr, k)
+            if close >= 0:
+                if name in _TRANSPARENT or name in _GLSL_KEYWORDS:
+                    found |= _top_level_idents(expr[k + 1:close])
+                i = close + 1
+                continue
+        if name not in _GLSL_KEYWORDS:
+            found.add(name)
+        i = j
+    return found
+
+
+def rate_time_warnings(rel, lines, found):
+    """Non-failing warnings for rate sliders multiplied by iTime.
+
+    One-hop aliases are followed (glide = k * u_camSpeed, then iTime * glide;
+    a function parameter that is passed iTime, then time * u_time_multiplier).
+    Literals, #defines, comments, and amount sliders such as u_shockSpeed or
+    u_twist are not flagged: they either are not in the rate-name list or are
+    never multiplied with iTime. u_speed is always a rate (it already scales
+    the clock).
+    """
+    rates = {}
+    for i, m in found:
+        typ, name = m.group(1), m.group(2)
+        try:
+            meta = json.loads(m.group(4))
+        except Exception:
+            meta = {}
+        # Only float sliders can use drivesPhase. A vec2 rate (u_linear_velocity)
+        # cannot, and is not flagged here.
+        if typ != "float":
+            continue
+        label = ""
+        if isinstance(meta, dict):
+            label = str(meta.get("label", "") or "")
+        if name == "u_speed" or RATE_NAME_RE.search(name + " " + label):
+            rates[name] = i + 1
+    if not rates:
+        return []
+
+    code = _strip_comment_lines(lines)
+
+    functions = []
+    i = 0
+    while i < len(code):
+        s = code[i].strip()
+        joined = s
+        if s and not s.endswith("{") and i + 1 < len(code) and code[i + 1].strip() == "{":
+            joined = s + " {"
+        m = _FUNC_DEF_RE.match(joined)
+        if m and "{" in joined:
+            fname, params = m.group(1), _parse_params(m.group(2))
+            if "{" in code[i]:
+                depth = code[i].count("{") - code[i].count("}")
+            else:
+                depth = 1
+            k = i + 1
+            while k < len(code) and depth > 0:
+                depth += code[k].count("{") - code[k].count("}")
+                k += 1
+            functions.append((fname, params, i, k))
+            i = k
+            continue
+        i += 1
+
+    def func_at(line_idx):
+        for fname, params, a, b in functions:
+            if a <= line_idx < b:
+                return fname, params
+        return None, []
+
+    def params_of(fname):
+        params = None
+        for fn, ps, a, b in functions:
+            if fn == fname:
+                params = ps
+        return params
+
+    func_time_params = {}
+    call_re = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+
+    def time_names_on_line(li):
+        names = set()
+        fname, _ = func_at(li)
+        if fname and fname in func_time_params:
+            names |= func_time_params[fname]
+        return names
+
+    changed = True
+    while changed:
+        changed = False
+        for li, raw in enumerate(code):
+            for m in call_re.finditer(raw):
+                fname = m.group(1)
+                if fname in _GLSL_KEYWORDS or fname in _TRANSPARENT:
+                    continue
+                close = _matching_paren(raw, m.end() - 1)
+                if close < 0:
+                    continue
+                params = params_of(fname)
+                if not params:
+                    continue
+                args = _split_args(raw[m.end():close])
+                local_time = time_names_on_line(li)
+                for ai, arg in enumerate(args):
+                    if ai >= len(params):
+                        break
+                    top = _top_level_idents(arg)
+                    if "iTime" in top or (top & local_time):
+                        bucket = func_time_params.setdefault(fname, set())
+                        if params[ai] not in bucket:
+                            bucket.add(params[ai])
+                            changed = True
+
+    time_aliases = set()
+    rate_aliases = {}
+    for li, raw in enumerate(code):
+        stmt = raw.strip().rstrip(";").strip()
+        if not stmt or stmt.startswith("#"):
+            continue
+        m = _ASSIGN_RE.match(stmt)
+        if not m:
+            continue
+        left, rhs = m.group(1), m.group(2).strip()
+        has_time = bool(_top_level_idents(rhs) & ({"iTime"} | time_aliases | time_names_on_line(li)))
+        direct = set()
+        for term in _additive_terms(rhs):
+            direct |= _top_level_idents(term) & set(rates)
+        if has_time:
+            time_aliases.add(left)
+        elif direct:
+            rate_aliases.setdefault(left, set()).update(direct)
+
+    sites = {}
+    for li, raw in enumerate(code):
+        stmt = raw.strip()
+        if not stmt or stmt.startswith("#"):
+            continue
+        local_time = {"iTime"} | time_aliases | time_names_on_line(li)
+        for term in _additive_terms(re.sub(r"[;=]", " ", stmt)):
+            ids = _idents(term)
+            if not (ids & local_time):
+                continue
+            found_rates = ids & set(rates)
+            for n in ids:
+                if n in rate_aliases:
+                    found_rates |= rate_aliases[n]
+            for uname in sorted(found_rates):
+                hit = sites.setdefault(uname, [])
+                if (li + 1) not in hit:
+                    hit.append(li + 1)
+
+    out = []
+    for uname, lines_hit in sorted(sites.items(), key=lambda kv: (kv[1][0], kv[0])):
+        first = lines_hit[0]
+        extra = ""
+        if len(lines_hit) > 1:
+            extra = " (also line%s %s)" % ("s" if len(lines_hit) > 2 else "", ", ".join(str(x) for x in lines_hit[1:]))
+        if uname == "u_speed":
+            out.append(
+                "%s:%d %s: multiplied with iTime, but the app already applies u_speed to the clock; "
+                "use iTime alone (SHADERS.md 4.4)%s" % (rel, first, uname, extra)
+            )
+        else:
+            out.append(
+                "%s:%d %s: rate × iTime jumps the phase when the slider moves; "
+                "use a drivesPhase uniform instead of multiplying iTime "
+                "(SHADERS.md 4.4)%s" % (rel, first, uname, extra)
+            )
+    return out
+
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="*", default=["shaders"])
     ap.add_argument("--apply", action="store_true", help="write the group tags into the .frag files")
-    ap.add_argument("--check", action="store_true", help="lint: fail if any slider lacks a valid explicit group")
+    ap.add_argument("--check", action="store_true", help="lint: fail if any slider lacks a valid explicit group; also warn (non-failing) on snapping iteration sliders and on rate sliders multiplied by iTime")
     ap.add_argument("--force", action="store_true", help="re-decide sliders that already have a group")
     ap.add_argument("--quiet", action="store_true", help="summary only")
     ap.add_argument("--root", default="shaders", help="folder the per-file override keys are relative to")
     a = ap.parse_args()
 
     totals = {g: 0 for g in GROUPS}; n_files = n_sliders = n_changed = 0
-    problems, rows_by_rule, disagree = [], {}, 0
+    problems, rows_by_rule, disagree, snap_warnings, rate_warnings = [], {}, 0, [], []
     for path in collect(a.paths):
         rel = os.path.relpath(path, a.root) if path.startswith(a.root) else path
         lines, found = scan_file(path)
         if not found: continue
         n_files += 1
+        if a.check:
+            snap_warnings.extend(smooth_count_warnings(rel, lines, found))
+            rate_warnings.extend(rate_time_warnings(rel, lines, found))
         printed_header = False
         edited = False
         for i, m in found:
@@ -292,6 +636,15 @@ def main():
         else: print("    (dry run: nothing written; use --apply)")
     for p in problems: print("PROBLEM " + p)
     if a.check:
+        for w in snap_warnings + rate_warnings:
+            print("WARNING " + w)
+        bits = []
+        if snap_warnings:
+            bits.append("%d recursion/iteration/segment/fold control(s) will snap" % len(snap_warnings))
+        if rate_warnings:
+            bits.append("%d rate slider(s) multiplied by iTime" % len(rate_warnings))
+        if bits:
+            print("check warnings: %s (does not fail the check)" % "; ".join(bits))
         print("check " + ("FAILED: %d problem(s)" % len(problems) if problems else "passed"))
     return 1 if (problems and (a.check or any("JSON" in p for p in problems))) else 0
 
