@@ -1,5 +1,6 @@
 #include "PerformSliderControls.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -27,9 +28,33 @@ bool g_loaded = false;
 
 } // namespace
 
+float ClampMidiSensitivity(float value) {
+    if (!std::isfinite(value))
+        return 1.0f;
+    if (value < kMidiSensitivityMin)
+        return kMidiSensitivityMin;
+    if (value > kMidiSensitivityMax)
+        return kMidiSensitivityMax;
+    return value;
+}
+
 nlohmann::json PerformSliderControlsPrefs::ToJson() const {
     nlohmann::json object = nlohmann::json::object();
     object["showSliderControls"] = showSliderControls;
+    object["midiSensitivity"] = midiSensitivity;
+    if (!autoBindStripButtons)
+        object["autoBindStripButtons"] = false;
+    if (midiKnobLed != kMidiLedCandidateDefault)
+        object["midiKnobLed"] = midiKnobLed;
+    nlohmann::json actions = nlohmann::json::object();
+    if (midiPlay.bound)
+        actions["play"] = PlaylistBindToJson(midiPlay);
+    if (midiPause.bound)
+        actions["pause"] = PlaylistBindToJson(midiPause);
+    if (midiRecord.bound)
+        actions["record"] = PlaylistBindToJson(midiRecord);
+    if (!actions.empty())
+        object["midiActions"] = std::move(actions);
     return object;
 }
 
@@ -40,6 +65,24 @@ PerformSliderControlsPrefs PerformSliderControlsPrefs::FromJson(const nlohmann::
     try {
         if (value.contains("showSliderControls") && value["showSliderControls"].is_boolean())
             prefs.showSliderControls = value["showSliderControls"].get<bool>();
+        if (value.contains("midiSensitivity") && value["midiSensitivity"].is_number())
+            prefs.midiSensitivity = ClampMidiSensitivity(value["midiSensitivity"].get<float>());
+        if (value.contains("autoBindStripButtons") && value["autoBindStripButtons"].is_boolean())
+            prefs.autoBindStripButtons = value["autoBindStripButtons"].get<bool>();
+        if (value.contains("midiKnobLed") && value["midiKnobLed"].is_number_integer()) {
+            const int candidate = value["midiKnobLed"].get<int>();
+            if (candidate >= -1 && candidate < kMidiLedCandidateCount)
+                prefs.midiKnobLed = candidate;
+        }
+        if (value.contains("midiActions") && value["midiActions"].is_object()) {
+            const nlohmann::json& actions = value["midiActions"];
+            if (actions.contains("play"))
+                PlaylistBindFromJson(actions["play"], prefs.midiPlay);
+            if (actions.contains("pause"))
+                PlaylistBindFromJson(actions["pause"], prefs.midiPause);
+            if (actions.contains("record"))
+                PlaylistBindFromJson(actions["record"], prefs.midiRecord);
+        }
     } catch (const std::exception&) {
         return PerformSliderControlsPrefs{};
     }
@@ -118,6 +161,73 @@ bool ShowPerformSliderControls() {
 std::string SetShowPerformSliderControls(bool show) {
     g_prefs.showSliderControls = show;
     g_loaded = true;
+    return SavePerformSliderControlsPrefs(g_prefs);
+}
+
+float MidiSensitivity() {
+    if (!g_loaded)
+        ApplyLoadedPerformSliderControlsPrefs();
+    return g_prefs.midiSensitivity;
+}
+
+std::string SetMidiSensitivity(float value, bool save) {
+    if (!g_loaded)
+        ApplyLoadedPerformSliderControlsPrefs();
+    g_prefs.midiSensitivity = ClampMidiSensitivity(value);
+    g_loaded = true;
+    return save ? SavePerformSliderControlsPrefs(g_prefs) : std::string();
+}
+
+bool AutoBindStripButtons() {
+    if (!g_loaded)
+        ApplyLoadedPerformSliderControlsPrefs();
+    return g_prefs.autoBindStripButtons;
+}
+
+std::string SetAutoBindStripButtons(bool on) {
+    if (!g_loaded)
+        ApplyLoadedPerformSliderControlsPrefs();
+    g_prefs.autoBindStripButtons = on;
+    return SavePerformSliderControlsPrefs(g_prefs);
+}
+
+int MidiKnobLedCandidate() {
+    if (!g_loaded)
+        ApplyLoadedPerformSliderControlsPrefs();
+    return g_prefs.midiKnobLed;
+}
+
+std::string SetMidiKnobLedCandidate(int candidate) {
+    if (!g_loaded)
+        ApplyLoadedPerformSliderControlsPrefs();
+    if (candidate < -1 || candidate >= kMidiLedCandidateCount)
+        candidate = kMidiLedCandidateDefault;
+    g_prefs.midiKnobLed = candidate;
+    return SavePerformSliderControlsPrefs(g_prefs);
+}
+
+namespace {
+
+PlaylistMidiBind& MidiAppBindRef(PlaylistMidiBind& play, PlaylistMidiBind& pause, PlaylistMidiBind& record, MidiAppAction action) {
+    if (action == MidiAppAction::Play)
+        return play;
+    return action == MidiAppAction::Pause ? pause : record;
+}
+
+} // namespace
+
+PlaylistMidiBind GetMidiAppBind(MidiAppAction action) {
+    if (!g_loaded)
+        ApplyLoadedPerformSliderControlsPrefs();
+    PlaylistMidiBind bind = MidiAppBindRef(g_prefs.midiPlay, g_prefs.midiPause, g_prefs.midiRecord, action);
+    bind.ccArmed = true;
+    return bind;
+}
+
+std::string SetMidiAppBind(MidiAppAction action, const PlaylistMidiBind& bind) {
+    if (!g_loaded)
+        ApplyLoadedPerformSliderControlsPrefs();
+    MidiAppBindRef(g_prefs.midiPlay, g_prefs.midiPause, g_prefs.midiRecord, action) = bind;
     return SavePerformSliderControlsPrefs(g_prefs);
 }
 

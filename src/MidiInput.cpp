@@ -81,11 +81,12 @@ bool MidiInput::Open(const std::string& name) {
         m_impl->state.lastError = "MIDI port name is empty";
         return false;
     }
-    if (m_impl->openName == name && IsOpen())
+    if ((m_impl->openName == name || StripMidiPortAddress(m_impl->openName) == StripMidiPortAddress(name)) && IsOpen())
         return true;
 
     Close();
     std::unique_ptr<RtMidiIn> in;
+    std::string openedName;
     try {
         in = std::make_unique<RtMidiIn>(RtMidi::UNSPECIFIED, "RaymarchVibe", 0);
         in->setErrorCallback(&OnMidiError, &m_impl->state);
@@ -97,6 +98,22 @@ bool MidiInput::Open(const std::string& name) {
                 found = static_cast<int>(index);
                 break;
             }
+        }
+        // ALSA names end in the client and port number, which can change after a replug.
+        // A saved name then still finds its port when only that number differs. A second
+        // port with the same name (Private and Master differ in name, so they do not clash)
+        // would take the first match.
+        if (found < 0) {
+            const std::string wanted = StripMidiPortAddress(name);
+            for (unsigned int index = 0; index < count; ++index) {
+                if (StripMidiPortAddress(in->getPortName(index)) == wanted) {
+                    found = static_cast<int>(index);
+                    openedName = in->getPortName(index);
+                    break;
+                }
+            }
+        } else {
+            openedName = name;
         }
         if (found < 0) {
             std::lock_guard<std::mutex> lock(m_impl->state.mutex);
@@ -138,7 +155,7 @@ bool MidiInput::Open(const std::string& name) {
         m_impl->state.queue.clear();
     }
     m_impl->in = std::move(in);
-    m_impl->openName = name;
+    m_impl->openName = openedName;
     return true;
 }
 

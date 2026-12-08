@@ -1449,11 +1449,36 @@ std::string ShaderEffect::MidiBadgeText(const ShaderToyUniformControl& control) 
     const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
     if (!binding.has_value())
         return {};
-    if (binding->hasCc)
-        return FormatCcBadge(binding->channel, binding->cc);
-    if (binding->hasNote)
-        return FormatNoteBadge(binding->noteChannel, binding->note);
-    return {};
+    std::string badge;
+    if (binding->hasCc) {
+        badge = FormatCcBadge(binding->channel, binding->cc);
+        if (MidiEncoderIsRelative(binding->encoder))
+            badge += " rel";
+    } else if (binding->hasBend) {
+        badge = FormatBendBadge(binding->bendChannel);
+    } else if (binding->hasNote) {
+        badge = FormatNoteBadge(binding->noteChannel, binding->note);
+    }
+    // Strip buttons from the auto-bind are one mark, "S5". Any other button bind is a short
+    // mark after the value bind: "1:19 rel S5 +max/rst".
+    std::string marks;
+    bool stripButtons = false;
+    for (const MidiButtonBind& button : binding->buttons)
+        stripButtons = stripButtons || (button.has && button.autoBound);
+    if (stripButtons) {
+        const std::optional<int> strip = MidiStripFromBinding(*binding);
+        if (strip.has_value())
+            badge += std::string(badge.empty() ? "" : " ") + "S" + std::to_string(*strip + 1);
+    }
+    for (int index = 0; index < kMidiButtonActionCount; ++index) {
+        if (!binding->buttons[static_cast<size_t>(index)].has || binding->buttons[static_cast<size_t>(index)].autoBound)
+            continue;
+        marks += marks.empty() ? "" : "/";
+        marks += MidiButtonActionMark(static_cast<MidiButtonAction>(index));
+    }
+    if (!marks.empty())
+        badge += std::string(badge.empty() ? "" : " ") + "+" + marks;
+    return badge;
 }
 
 std::string ShaderEffect::ClearMidiBinding(const ShaderToyUniformControl& control, const std::string& label) {
@@ -1481,7 +1506,7 @@ void ShaderEffect::DrawMidiLearnButton(const ShaderToyUniformControl& control) {
     const std::string label = control.metadata.value("label", control.name);
     if (s_midiLearn != nullptr && s_midiStatus != nullptr) {
         if (clicked)
-            *s_midiStatus = s_midiLearn->Begin(id, control.name, label);
+            *s_midiStatus = s_midiLearn->Begin(id, control.name, label, control.glslType == "bool");
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
             *s_midiStatus = ClearMidiBinding(control, label);
     }
@@ -1498,8 +1523,18 @@ void ShaderEffect::DrawMidiLearnButton(const ShaderToyUniformControl& control) {
     ImGui::Button(badgeButton.c_str(), ImVec2(BindControlWidth(badge), height));
     if (s_midiLearn != nullptr && s_midiStatus != nullptr && ImGui::IsItemClicked(ImGuiMouseButton_Right))
         *s_midiStatus = ClearMidiBinding(control, label);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Right-click to unbind this MIDI control");
+    if (ImGui::IsItemHovered()) {
+        std::string tip = "Right-click to unbind this MIDI control";
+        const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
+        if (binding.has_value()) {
+            for (int index = 0; index < kMidiButtonActionCount; ++index) {
+                const MidiButtonBind& button = binding->buttons[static_cast<size_t>(index)];
+                if (button.has)
+                    tip += std::string("\n") + MidiButtonActionName(static_cast<MidiButtonAction>(index)) + ": " + FormatNoteBadge(button.channel, button.note);
+            }
+        }
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
 }
 
 SliderControlMarks ShaderEffect::MarksFor(const ShaderToyUniformControl& control) const {
@@ -1525,9 +1560,60 @@ void ShaderEffect::DrawSliderContextMenu(ShaderToyUniformControl& control) {
     }
     if (ImGui::MenuItem("MIDI bind...")) {
         if (s_midiLearn != nullptr && s_midiStatus != nullptr)
-            *s_midiStatus = s_midiLearn->Begin(id, control.name, label);
+            *s_midiStatus = s_midiLearn->Begin(id, control.name, label, control.glslType == "bool");
     }
-    if (m_midi.Find(id, control.name).has_value()) {
+    const std::optional<MidiBinding> midiBinding = m_midi.Find(id, control.name);
+    if (midiBinding.has_value() && midiBinding->hasCc) {
+        // Absolute reads the value as a position. The relative modes read an endless knob.
+        if (ImGui::BeginMenu("MIDI knob mode")) {
+            const MidiEncoder choices[] = {MidiEncoder::Absolute, MidiEncoder::RelativeSignedBit,
+                MidiEncoder::RelativeTwosComplement, MidiEncoder::RelativeOffset};
+            for (MidiEncoder choice : choices) {
+                if (ImGui::MenuItem(MidiEncoderName(choice), nullptr, midiBinding->encoder == choice)) {
+                    m_midi.SetEncoder(id, control.name, choice);
+                    if (s_midiLearn != nullptr)
+                        s_midiLearn->StopVerifying();
+                    if (s_midiStatus != nullptr)
+                        *s_midiStatus = FormatMidiEncoderStatus(label, choice);
+                }
+            }
+            ImGui::EndMenu();
+        }
+    }
+    // One note per action, each learned on its own. A press (velocity above 0) fires it.
+    if (ImGui::BeginMenu("Button bind")) {
+        for (int index = 0; index < kMidiButtonActionCount; ++index) {
+            const MidiButtonAction action = static_cast<MidiButtonAction>(index);
+            const MidiButtonBind bound = midiBinding.has_value() ? midiBinding->buttons[static_cast<size_t>(index)] : MidiButtonBind{};
+            std::string caption = MidiButtonActionName(action);
+            if (bound.has)
+                caption += "   " + FormatNoteBadge(bound.channel, bound.note);
+            if (ImGui::MenuItem((caption + "###btn" + std::to_string(index)).c_str())) {
+                if (s_midiLearn != nullptr && s_midiStatus != nullptr)
+                    *s_midiStatus = s_midiLearn->BeginButton(id, control.name, label, action);
+            }
+        }
+        bool anyBound = false;
+        if (midiBinding.has_value()) {
+            for (const MidiButtonBind& button : midiBinding->buttons)
+                anyBound = anyBound || button.has;
+        }
+        if (anyBound && ImGui::BeginMenu("Clear button bind")) {
+            for (int index = 0; index < kMidiButtonActionCount; ++index) {
+                if (!midiBinding->buttons[static_cast<size_t>(index)].has)
+                    continue;
+                const MidiButtonAction action = static_cast<MidiButtonAction>(index);
+                if (ImGui::MenuItem(MidiButtonActionName(action))) {
+                    m_midi.ClearButton(id, control.name, action);
+                    if (s_midiStatus != nullptr)
+                        *s_midiStatus = label + ": " + MidiButtonActionName(action) + " button cleared";
+                }
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+    }
+    if (midiBinding.has_value()) {
         if (ImGui::MenuItem("Clear MIDI bind")) {
             if (s_midiStatus != nullptr)
                 *s_midiStatus = ClearMidiBinding(control, label);
@@ -1694,26 +1780,49 @@ void ShaderEffect::RampHeldKeys(float deltaTime, bool shift, bool ctrl, bool tex
 }
 
 void ShaderEffect::ApplyMidiEvent(const MidiEvent& event, std::string& status) {
+    const bool cc = event.kind == MidiEventKind::Cc;
+    const bool bend = event.kind == MidiEventKind::PitchBend;
+    const bool note = event.kind == MidiEventKind::NoteOn || event.kind == MidiEventKind::NoteOff;
+    if (!cc && !bend && !note)
+        return;
+    // A button bind fires on a press only. The release, and velocity 0, do nothing.
+    if (MidiButtonFires(event)) {
+        for (ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+            const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
+            if (!binding.has_value())
+                continue;
+            const std::optional<MidiButtonAction> action = MidiButtonFor(*binding, event);
+            if (!action.has_value())
+                continue;
+            RunMidiButton(control, *action, status);
+            return;
+        }
+    }
     for (ShaderToyUniformControl& control : m_shadertoyUniformControls) {
         const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
         if (!binding.has_value())
             continue;
-        const bool cc = event.kind == MidiEventKind::Cc;
         if (cc) {
             if (!binding->hasCc || binding->channel != event.channel || binding->cc != event.number)
+                continue;
+        } else if (bend) {
+            if (!binding->hasBend || binding->bendChannel != event.channel)
                 continue;
         } else {
             if (!binding->hasNote || binding->noteChannel != event.channel || binding->note != event.number)
                 continue;
-            // A note drives a checkbox. Numbers stay CC-only.
-            if (control.glslType != "bool")
+            // A note drives a checkbox. Numbers stay CC and pitch bend only.
+            if (control.glslType != "bool") {
+                if (event.kind == MidiEventKind::NoteOn)
+                    status = control.metadata.value("label", control.name) + " is a number slider. Use right-click > Button bind for a note.";
                 return;
+            }
         }
 
         const std::string label = control.metadata.value("label", control.name);
         m_midi.SetDisplayName(id, control.name, label);
         const bool locked = m_sliderLocks.IsLocked(id, control.name);
-        if (!cc) {
+        if (note) {
             if (!ApplyNoteBool(control.bValue, event.kind == MidiEventKind::NoteOn, locked))
                 return;
             status = label + "  " + std::string(control.bValue ? "on" : "off") + "  MIDI " + FormatNoteBadge(event.channel, event.number);
@@ -1722,30 +1831,45 @@ void ShaderEffect::ApplyMidiEvent(const MidiEvent& event, std::string& status) {
 
         // The target moves. ApplyControlGlide eases the uploaded value, including u_speed's picture.
         // AdvanceClock still reads the u_speed target.
+        const std::string badge = bend ? FormatBendBadge(event.channel) : FormatCcBadge(event.channel, event.number);
+        // A relative knob sends steps. Every other message is a position.
+        const bool relative = cc && MidiEncoderIsRelative(binding->encoder);
+        const int steps = relative ? DecodeRelativeSteps(binding->encoder, event.value) : 0;
+        if (relative && steps == 0)
+            return;
+        const float norm = bend ? BendToNorm(event.value) : CcToNorm(event.value);
+        const float sensitivity = MidiSensitivity();
+
         if (control.glslType == "bool") {
-            if (!ApplyCcBool(control.bValue, event.value, locked))
+            const bool next = relative ? steps > 0 : (bend ? MapBendToBool(event.value) : MapCcToBool(event.value));
+            if (locked || next == control.bValue)
                 return;
-            status = label + "  " + std::string(control.bValue ? "on" : "off") + "  MIDI " + FormatCcBadge(event.channel, event.number);
+            control.bValue = next;
+            status = label + "  " + std::string(control.bValue ? "on" : "off") + "  MIDI " + badge;
             return;
         }
         if (control.glslType == "float") {
             const float before = control.fValue;
             const float minValue = control.metadata.value("min", 0.0f);
             const float maxValue = control.metadata.value("max", 1.0f);
-            if (!ApplyCcFloat(control.fValue, event.value, minValue, maxValue, locked))
-                return;
+            if (relative)
+                ApplyRelativeFloat(control.fValue, steps, minValue, maxValue, sensitivity, locked);
+            else
+                SetTarget(control.fValue, MapNormToFloat(norm, minValue, maxValue), locked);
             if (control.fValue != before)
-                status = label + "  " + FormatRampNumber(control.fValue) + "  MIDI " + FormatCcBadge(event.channel, event.number);
+                status = label + "  " + FormatRampNumber(control.fValue) + "  MIDI " + badge;
             return;
         }
         if (control.glslType == "int") {
             const int before = control.iValue;
             const int minValue = control.metadata.value("min", 0);
             const int maxValue = control.metadata.value("max", 100);
-            if (!ApplyCcInt(control.iValue, event.value, minValue, maxValue, locked))
-                return;
+            if (relative)
+                ApplyRelativeInt(control.iValue, steps, minValue, maxValue, sensitivity, locked);
+            else
+                SetTarget(control.iValue, MapNormToInt(norm, minValue, maxValue), locked);
             if (control.iValue != before)
-                status = label + "  " + std::to_string(control.iValue) + "  MIDI " + FormatCcBadge(event.channel, event.number);
+                status = label + "  " + std::to_string(control.iValue) + "  MIDI " + badge;
             return;
         }
         if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
@@ -1754,18 +1878,110 @@ void ShaderEffect::ApplyMidiEvent(const MidiEvent& event, std::string& status) {
             const float maxValue = color ? 1.0f : control.metadata.value("max", 1.0f);
             const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
             float* values = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
-            const float mapped = MapCcToFloat(event.value, minValue, maxValue);
             float next[4];
-            for (int index = 0; index < count; ++index)
-                next[index] = mapped;
+            if (relative) {
+                const float delta = MidiRelativeDelta(steps, minValue, maxValue, sensitivity);
+                float low = minValue;
+                float high = maxValue;
+                if (!std::isfinite(low) || !std::isfinite(high) || low > high) {
+                    low = 0.0f;
+                    high = 1.0f;
+                }
+                for (int index = 0; index < count; ++index)
+                    next[index] = std::min(high, std::max(low, values[index] + delta));
+            } else {
+                const float mapped = MapNormToFloat(norm, minValue, maxValue);
+                for (int index = 0; index < count; ++index)
+                    next[index] = mapped;
+            }
             if (!SetTargetComponents(values, next, count, locked))
                 return;
             if (control.isPalette && control.paletteMode == 1)
                 RebuildPaletteFromBase(control);
-            status = label + "  " + JoinRampNumbers(values, count) + "  MIDI " + FormatCcBadge(event.channel, event.number);
+            status = label + "  " + JoinRampNumbers(values, count) + "  MIDI " + badge;
             return;
         }
         return;
+    }
+}
+
+void ShaderEffect::RunMidiButton(ShaderToyUniformControl& control, MidiButtonAction action, std::string& status) {
+    const std::string label = control.metadata.value("label", control.name);
+    const std::string badge = [&]() {
+        const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
+        const MidiButtonBind button = binding.has_value() ? binding->buttons[static_cast<size_t>(action)] : MidiButtonBind{};
+        return FormatNoteBadge(button.channel, button.note);
+    }();
+    if (action == MidiButtonAction::ToggleLock) {
+        m_sliderLocks.Toggle(id, control.name);
+        status = label + (m_sliderLocks.IsLocked(id, control.name) ? "  locked" : "  unlocked") + "  MIDI " + badge;
+        return;
+    }
+    if (action == MidiButtonAction::Reset) {
+        // The target returns to the declared default, locked or not. Glide eases the picture.
+        ResetUniformToDeclared(control);
+        status = label + "  reset  MIDI " + badge;
+        return;
+    }
+    // Max and min write the target, so Glide still applies, and a locked slider stays put.
+    const bool locked = m_sliderLocks.IsLocked(id, control.name);
+    const float t = action == MidiButtonAction::SetMax ? 1.0f : 0.0f;
+    const char* word = action == MidiButtonAction::SetMax ? "max" : "min";
+    if (control.glslType == "bool") {
+        if (!locked)
+            control.bValue = action == MidiButtonAction::SetMax;
+    } else if (control.glslType == "int") {
+        SetTarget(control.iValue, MapNormToInt(t, control.metadata.value("min", 0), control.metadata.value("max", 100)), locked);
+    } else if (control.glslType == "float") {
+        SetTarget(control.fValue, MapNormToFloat(t, control.metadata.value("min", 0.0f), control.metadata.value("max", 1.0f)), locked);
+    } else if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
+        const bool color = control.isColor;
+        const float mapped = MapNormToFloat(t, color ? 0.0f : control.metadata.value("min", 0.0f), color ? 1.0f : control.metadata.value("max", 1.0f));
+        const int count = control.glslType == "vec2" ? 2 : control.glslType == "vec4" ? 4 : 3;
+        float* values = control.glslType == "vec2" ? control.v2Value : control.glslType == "vec4" ? control.v4Value : control.v3Value;
+        const float next[4] = {mapped, mapped, mapped, mapped};
+        if (SetTargetComponents(values, next, count, locked) && control.isPalette && control.paletteMode == 1)
+            RebuildPaletteFromBase(control);
+    } else {
+        return;
+    }
+    status = label + "  " + word + (locked ? " (locked)" : "") + "  MIDI " + badge;
+}
+
+void ShaderEffect::CollectMidiLeds(std::map<MidiLedKey, int>& wanted, std::vector<MidiLedKey>& flashOnPress, int knobLedCandidate) const {
+    const auto raise = [&wanted](const MidiLedKey& key, int value) {
+        const auto found = wanted.find(key);
+        if (found == wanted.end() || found->second < value)
+            wanted[key] = value;
+    };
+    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+        const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
+        if (!binding.has_value())
+            continue;
+        // The LED under a strip's knob is lit while its knob or fader is bound, and goes dark when
+        // it is not. Which message does that is the knob LED setting.
+        if (knobLedCandidate >= 0) {
+            const std::optional<int> strip = MidiStripFromBinding(*binding);
+            if (strip.has_value()) {
+                const MidiLedMessage lit = MidiLedCandidateMessage(knobLedCandidate, *strip, true);
+                raise(lit.key, lit.value);
+            }
+        }
+        for (int index = 0; index < kMidiButtonActionCount; ++index) {
+            const MidiButtonBind& button = binding->buttons[static_cast<size_t>(index)];
+            if (!button.has)
+                continue;
+            MidiLedKey key;
+            key.channel = button.channel;
+            key.number = button.note;
+            const MidiButtonAction action = static_cast<MidiButtonAction>(index);
+            if (action == MidiButtonAction::ToggleLock) {
+                raise(key, m_sliderLocks.IsLocked(id, control.name) ? kMidiLedNoteLit : 0);
+            } else {
+                raise(key, 0);
+                flashOnPress.push_back(key);
+            }
+        }
     }
 }
 

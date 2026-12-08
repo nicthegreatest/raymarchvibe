@@ -20,7 +20,9 @@ public:
     // Names the system reports right now. Empty if the inquiry fails.
     std::vector<std::string> PortNames();
 
-    // Opens the port whose name matches exactly. On failure the port stays closed.
+    // Opens the port whose name matches exactly, else the one whose name matches once
+    // the trailing ALSA client:port number is dropped. OpenName() is the name it found.
+    // On failure the port stays closed.
     bool Open(const std::string& name);
     void Close();
     bool IsOpen() const;

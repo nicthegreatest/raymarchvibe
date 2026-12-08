@@ -457,6 +457,7 @@ target_compile_definitions(RaymarchVibe PRIVATE
 if(ALSA_FOUND)
   target_sources(RaymarchVibe PRIVATE
     src/MidiInput.cpp
+    src/MidiOutput.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/rtmidi/RtMidi.cpp)
   set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/rtmidi/RtMidi.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS __LINUX_ALSA__)

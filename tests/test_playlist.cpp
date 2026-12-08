@@ -324,9 +324,26 @@ void CcDebounceAndNotes() {
     CHECK(PlaylistBindBadge(noteBind).empty());
 }
 
+void AutoplaySecondsSaveAndOldFilesLoad() {
+    // An older scene has no key and gets the 10 s default.
+    CHECK(PlaylistModel{}.autoplaySeconds == 10.0f);
+    CHECK(PlaylistModel::FromJson(nlohmann::json::object()).autoplaySeconds == 10.0f);
+    CHECK(!PlaylistModel{}.ToJson().contains("autoplaySeconds"));
+    PlaylistModel model;
+    model.autoplaySeconds = 25.0f;
+    const nlohmann::json saved = model.ToJson();
+    CHECK(saved["autoplaySeconds"] == 25.0f);
+    CHECK(PlaylistModel::FromJson(saved).autoplaySeconds == 25.0f);
+    // Out of range, or the wrong type, keeps the default.
+    CHECK(PlaylistModel::FromJson(nlohmann::json{{"autoplaySeconds", 0.1f}}).autoplaySeconds == 10.0f);
+    CHECK(PlaylistModel::FromJson(nlohmann::json{{"autoplaySeconds", 9999}}).autoplaySeconds == 10.0f);
+    CHECK(PlaylistModel::FromJson(nlohmann::json{{"autoplaySeconds", "fast"}}).autoplaySeconds == 10.0f);
+}
+
 } // namespace
 
 void TestPlaylist() {
+    AutoplaySecondsSaveAndOldFilesLoad();
     NextAndPrev();
     ReorderRemovePrune();
     PillRule();

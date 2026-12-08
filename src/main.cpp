@@ -10,10 +10,12 @@
 #include <fstream>
 #include <sstream>
 #include <vector>
+#include <utility>
 #include <unordered_map>
 #include <unordered_set>
 #include <cmath>
 #include <map>
+#include <set>
 #include <algorithm>
 #include <cctype>
 #include <iomanip>
@@ -37,6 +39,7 @@
 #include "ShaderClock.h"
 #ifdef RAYMARCHVIBE_HAS_MIDI
 #include "MidiInput.h"
+#include "MidiOutput.h"
 #endif
 #include "Renderer.h"
 #include "ShadertoyIntegration.h"
@@ -249,11 +252,78 @@ static PerformLayout g_performLayout;
 
 // Playlist tab, F8, and the global Next/Prev MIDI binds. The model is scene state.
 // The two flags and the learn slot are UI scratch for this frame's sidebar.
-enum class PlaylistMidiListen { None, Prev, Next };
+// Prev and Next are the playlist's own binds, saved with the scene. Play, Pause and Record
+// are app-wide and saved in perform.json.
+enum class PlaylistMidiListen { None, Prev, Next, Play, Pause, Record };
 static PlaylistMidiListen g_playlistMidiLearn = PlaylistMidiListen::None;
 static bool g_forcePlaylistTab = false;
 static bool g_sidebarOnPlaylistTab = false;
 static PlaylistModel g_playlist;
+static PlaylistMidiBind g_midiPlayBind;
+static PlaylistMidiBind g_midiPauseBind;
+static PlaylistMidiBind g_midiRecordBind;
+static bool g_midiAppBindsLoaded = false;
+
+static void EnsureMidiAppBinds() {
+    if (g_midiAppBindsLoaded)
+        return;
+    g_midiAppBindsLoaded = true;
+    g_midiPlayBind = GetMidiAppBind(MidiAppAction::Play);
+    g_midiPauseBind = GetMidiAppBind(MidiAppAction::Pause);
+    g_midiRecordBind = GetMidiAppBind(MidiAppAction::Record);
+}
+
+static PlaylistMidiBind* MidiActionBindFor(PlaylistMidiListen slot) {
+    EnsureMidiAppBinds();
+    switch (slot) {
+    case PlaylistMidiListen::Next: return &g_playlist.midiNext;
+    case PlaylistMidiListen::Prev: return &g_playlist.midiPrev;
+    case PlaylistMidiListen::Play: return &g_midiPlayBind;
+    case PlaylistMidiListen::Pause: return &g_midiPauseBind;
+    case PlaylistMidiListen::Record: return &g_midiRecordBind;
+    case PlaylistMidiListen::None: break;
+    }
+    return nullptr;
+}
+
+// After a slider's value bind: bind the strip's buttons too when the control is on an MCU-style
+// strip and the setting is on. A note an app action (Play, Next, ...) uses is never taken.
+// Returns the status line, which is `baseStatus` when there is no strip.
+static std::string AutoBindStripFor(ShaderEffect& effect, const std::string& uniform, const std::string& display,
+    const std::string& baseStatus) {
+    MidiBindingTable& table = effect.MidiBinds();
+    if (!AutoBindStripButtons()) {
+        table.ClearAutoButtons(effect.id, uniform);
+        return baseStatus;
+    }
+    const auto usedByApp = [](int channel, int note) {
+        for (PlaylistMidiListen slot : {PlaylistMidiListen::Next, PlaylistMidiListen::Prev, PlaylistMidiListen::Play,
+                 PlaylistMidiListen::Pause, PlaylistMidiListen::Record}) {
+            const PlaylistMidiBind& bind = *MidiActionBindFor(slot);
+            if (bind.bound && bind.note && bind.channel == channel && bind.number == note)
+                return true;
+        }
+        return false;
+    };
+    const MidiStripButtons result = table.AutoBindStrip(effect.id, uniform, display, usedByApp);
+    if (result.strip < 0)
+        return baseStatus;
+    return FormatMidiStripStatus(result);
+}
+
+static const char* MidiActionName(PlaylistMidiListen slot) {
+    switch (slot) {
+    case PlaylistMidiListen::Next: return "Next";
+    case PlaylistMidiListen::Prev: return "Prev";
+    case PlaylistMidiListen::Play: return "Play";
+    case PlaylistMidiListen::Pause: return "Pause";
+    case PlaylistMidiListen::Record: return "Record";
+    case PlaylistMidiListen::None: break;
+    }
+    return "";
+}
+
+static void SaveMidiAppBind(PlaylistMidiListen slot);
 
 // On-screen picture after aspect-fitting, used to letterbox beside Perform and to map iMouse.
 // framebuffer is OpenGL bottom-left, in framebuffer pixels. window* is the same rect in GLFW
@@ -266,12 +336,48 @@ static float g_displayFitWinH = 0.0f;
 static BindSession g_bindSession;
 static MidiLearnSession g_midiLearn;
 static std::string g_performKeyStatus;
+
+// The three app-wide binds persist. Next and Prev ride on the scene.
+static void SaveMidiAppBind(PlaylistMidiListen slot) {
+    const PlaylistMidiBind* bind = MidiActionBindFor(slot);
+    if (bind == nullptr)
+        return;
+    std::string error;
+    if (slot == PlaylistMidiListen::Play)
+        error = SetMidiAppBind(MidiAppAction::Play, *bind);
+    else if (slot == PlaylistMidiListen::Pause)
+        error = SetMidiAppBind(MidiAppAction::Pause, *bind);
+    else if (slot == PlaylistMidiListen::Record)
+        error = SetMidiAppBind(MidiAppAction::Record, *bind);
+    if (!error.empty())
+        g_performKeyStatus = error;
+}
 // 0–100. 0 is instant. Saved on the scene as "glide". Not per node.
 static float g_glidePercent = 0.0f;
 // Empty means no MIDI input is open. Saved on the scene as "midiDevice".
 static std::string g_midiDeviceName;
 #ifdef RAYMARCHVIBE_HAS_MIDI
 static std::optional<MidiEvent> g_lastMidiEvent;
+// The last few messages, newest last, so a mixer's fader and button traffic can be read.
+static std::vector<std::string> g_recentMidiMessages;
+// LED feedback goes to the output port of the same device as the input.
+static MidiOutput g_midiOutput;
+static MidiLedMirror g_ledMirror;
+// Buttons that blink when pressed (max, min, reset, next, prev), and when each blink ends (glfw seconds).
+static std::set<MidiLedKey> g_ledFlashable;
+static std::map<MidiLedKey, double> g_ledFlashUntil;
+// The LED probe in View > MIDI: which strip, and which candidate is lit (-1 when off).
+static int g_probeStrip = 0;
+static int g_probeIndex = -1;
+static double g_probeLastSend = 0.0;
+static double g_meterLastResend = 0.0;
+// Button LEDs to send again once more at this time (glfw seconds). The controller's firmware can
+// turn a button's LED off itself on release, sometimes a little after the release message.
+static std::vector<std::pair<MidiLedKey, double>> g_ledResendAgain;
+constexpr double kLedResendAgainSeconds = 0.05;
+static int g_ledLastActiveNode = -1;
+constexpr double kLedFlashSeconds = 0.15;
+static int g_lastRecentBend = -1;
 #endif
 #ifdef RAYMARCHVIBE_HAS_MIDI
 static MidiInput g_midiInput;
@@ -1694,6 +1800,51 @@ static void PlaylistStep(int direction) {
     PlaylistGoTo(target, false, direction);
 }
 
+// Playlist auto-advance. Running time is counted while an entry is shown, and a new
+// entry (a step, a click, a manual Next) starts the count again. Not saved: a scene
+// starts stopped. Transitions are not waited for, the chosen seconds include them.
+static bool g_playlistAutoplay = false;
+static int g_playlistAutoplayLive = -1;
+static double g_playlistAutoplaySince = 0.0;
+
+static void SetPlaylistAutoplay(bool on) {
+    if (on && g_playlist.Empty()) {
+        g_performKeyStatus = "Playlist is empty";
+        return;
+    }
+    g_playlistAutoplay = on;
+    g_playlistAutoplayLive = PlaylistLiveIndex();
+    g_playlistAutoplaySince = glfwGetTime();
+    g_performKeyStatus = on ? "Playlist: playing" : "Playlist: paused";
+}
+
+static void UpdatePlaylistAutoplay() {
+    if (!g_playlistAutoplay)
+        return;
+    if (g_playlist.Empty()) {
+        g_playlistAutoplay = false;
+        return;
+    }
+    const double now = glfwGetTime();
+    const int live = PlaylistLiveIndex();
+    if (live != g_playlistAutoplayLive) {
+        g_playlistAutoplayLive = live;
+        g_playlistAutoplaySince = now;
+        return;
+    }
+    if (now - g_playlistAutoplaySince < static_cast<double>(g_playlist.autoplaySeconds))
+        return;
+    const int target = PlaylistModel::NextIndex(live, g_playlist.Size(), g_playlist.loop);
+    if (target < 0) {
+        g_playlistAutoplay = false;
+        g_performKeyStatus = "Playlist: reached the end";
+        return;
+    }
+    PlaylistStep(1);
+    g_playlistAutoplayLive = PlaylistLiveIndex();
+    g_playlistAutoplaySince = glfwGetTime();
+}
+
 static void PrunePlaylist() {
     std::unordered_set<int> validIds;
     for (const auto& effect : g_scene) {
@@ -2085,6 +2236,21 @@ void RenderGraphWindow() {
 namespace {
 
 #ifdef RAYMARCHVIBE_HAS_MIDI
+// Every LED that was lit goes dark, then the output port closes. Safe when nothing is open.
+void ShutdownMidiLeds() {
+    if (g_midiOutput.IsOpen()) {
+        if (g_probeIndex >= 0)
+            g_midiOutput.Send({MidiLedCandidateMessage(g_probeIndex, g_probeStrip, false)});
+        g_midiOutput.Send(g_ledMirror.AllOff());
+    }
+    g_probeIndex = -1;
+    g_midiOutput.Close();
+    g_ledMirror.Forget();
+    g_ledFlashUntil.clear();
+    g_ledResendAgain.clear();
+    g_ledLastActiveNode = -1;
+}
+
 void RefreshMidiPortList() {
     g_midiPortNames = g_midiInput.PortNames();
     g_midiPortsListed = true;
@@ -2094,13 +2260,22 @@ void RefreshMidiPortList() {
         if (name == g_midiDeviceName)
             return;
     }
+    // Same device with a new ALSA number. The open port is unaffected, so just follow the name.
+    for (const std::string& name : g_midiPortNames) {
+        if (StripMidiPortAddress(name) == StripMidiPortAddress(g_midiDeviceName) && g_midiInput.IsOpen()) {
+            g_midiDeviceName = name;
+            return;
+        }
+    }
     const std::string closed = g_midiDeviceName;
+    ShutdownMidiLeds();
     g_midiInput.Close();
     g_midiDeviceName.clear();
     g_performKeyStatus = "MIDI port closed: " + closed;
 }
 
 void OpenMidiDevice(const std::string& name) {
+    ShutdownMidiLeds();
     if (name.empty()) {
         g_midiInput.Close();
         g_midiDeviceName.clear();
@@ -2116,8 +2291,13 @@ void OpenMidiDevice(const std::string& name) {
             g_performKeyStatus = "Could not open MIDI port " + name;
         return;
     }
-    g_midiDeviceName = name;
-    g_performKeyStatus = "MIDI input: " + name;
+    // The port that opened, which can carry a newer ALSA number than the saved name.
+    g_midiDeviceName = g_midiInput.OpenName().empty() ? name : g_midiInput.OpenName();
+    g_performKeyStatus = "MIDI input: " + g_midiDeviceName;
+    // Same device, output side. A device with no output simply gets no LEDs. The first
+    // update after this sends every LED's state.
+    g_midiOutput.OpenMatching(g_midiDeviceName);
+    g_ledMirror.Forget();
 }
 #endif
 
@@ -2126,18 +2306,69 @@ void DrainMidiInput() {
     std::string error;
     if (g_midiInput.TakeError(error)) {
         const std::string closed = g_midiDeviceName;
+        ShutdownMidiLeds();
         g_midiInput.Close();
         g_midiDeviceName.clear();
         g_performKeyStatus = error.empty() ? ("MIDI port closed: " + closed) : error;
     } else if (!g_midiDeviceName.empty() && !g_midiInput.IsOpen()) {
         const std::string closed = g_midiDeviceName;
+        ShutdownMidiLeds();
         g_midiDeviceName.clear();
         g_performKeyStatus = "MIDI port closed: " + closed;
     }
     const std::vector<MidiEvent> events = g_midiInput.Drain();
     if (!events.empty())
         g_lastMidiEvent = events.back();
+    {
+        // A press or release of a button can change its LED on the device itself. Forget what we
+        // last sent for that note, so the LED update later this frame sends the wanted state again,
+        // lit or dark. A release gets one more send about 50 ms later.
+        const double now = glfwGetTime();
+        for (const MidiEvent& event : events) {
+            if (event.kind != MidiEventKind::NoteOn && event.kind != MidiEventKind::NoteOff)
+                continue;
+            MidiLedKey key;
+            key.channel = event.channel;
+            key.number = event.number;
+            g_ledMirror.ForgetKey(key);
+            if (event.kind == MidiEventKind::NoteOff || event.value == 0) {
+                bool found = false;
+                for (auto& item : g_ledResendAgain) {
+                    if (item.first == key) {
+                        item.second = now + kLedResendAgainSeconds;
+                        found = true;
+                    }
+                }
+                if (!found)
+                    g_ledResendAgain.emplace_back(key, now + kLedResendAgainSeconds);
+            }
+        }
+    }
+    {
+        const double now = glfwGetTime();
+        for (const MidiEvent& pressed : events) {
+            if (!MidiButtonFires(pressed))
+                continue;
+            MidiLedKey key;
+            key.channel = pressed.channel;
+            key.number = pressed.number;
+            if (g_ledFlashable.count(key) != 0)
+                g_ledFlashUntil[key] = now + kLedFlashSeconds;
+        }
+    }
+    for (const MidiEvent& seen : events) {
+        // A fader sends hundreds of pitch bend steps a second. Collapse a run of the same kind on one channel.
+        std::string line = FormatLastMidiMessage(seen);
+        if (!g_recentMidiMessages.empty() && seen.kind == MidiEventKind::PitchBend && g_lastRecentBend == seen.channel)
+            g_recentMidiMessages.back() = line;
+        else
+            g_recentMidiMessages.push_back(line);
+        g_lastRecentBend = seen.kind == MidiEventKind::PitchBend ? seen.channel : -1;
+        if (g_recentMidiMessages.size() > 6)
+            g_recentMidiMessages.erase(g_recentMidiMessages.begin());
+    }
     int playlistLearnSkip = -1;
+    int buttonLearnSkip = -1;
     if (g_midiLearn.Listening()) {
         // A slider learn owns the next message. Drop a playlist listen rather than steal it.
         g_playlistMidiLearn = PlaylistMidiListen::None;
@@ -2145,14 +2376,40 @@ void DrainMidiInput() {
         if (listen == nullptr)
             g_performKeyStatus = g_midiLearn.Cancel();
         else {
-            for (const MidiEvent& event : events) {
-                if (!g_midiLearn.Listening())
-                    break;
-                if (event.kind != MidiEventKind::Cc && event.kind != MidiEventKind::NoteOn)
+            for (size_t eventIndex = 0; eventIndex < events.size(); ++eventIndex) {
+                const MidiEvent& event = events[eventIndex];
+                if (!g_midiLearn.Listening()) {
+                    // Bound already. A guessed relative knob is checked against the messages that follow.
+                    const std::string changed = g_midiLearn.Observe(event, listen->MidiBinds());
+                    if (!changed.empty())
+                        g_performKeyStatus = changed;
                     continue;
+                }
+                if (event.kind != MidiEventKind::Cc && event.kind != MidiEventKind::NoteOn && event.kind != MidiEventKind::PitchBend)
+                    continue;
+                const bool buttonLearn = g_midiLearn.ListeningForButton();
+                const std::string learnUniform = g_midiLearn.UniformName();
+                const std::string learnDisplay = g_midiLearn.DisplayName();
                 const MidiLearnOffer offer = g_midiLearn.OnEvent(event, listen->MidiBinds());
                 if (!offer.status.empty())
                     g_performKeyStatus = offer.status;
+                // The press that taught a button does not also fire it.
+                if (offer.committed && buttonLearn)
+                    buttonLearnSkip = static_cast<int>(eventIndex);
+                // A knob or fader on a strip brings the strip's M, S, R and select buttons with it.
+                if (offer.committed && !buttonLearn)
+                    g_performKeyStatus = AutoBindStripFor(*listen, learnUniform, learnDisplay, offer.status);
+            }
+        }
+    } else if (g_midiLearn.Verifying()) {
+        ShaderEffect* watched = dynamic_cast<ShaderEffect*>(FindEffectById(g_midiLearn.VerifyNodeId()));
+        if (watched == nullptr) {
+            g_midiLearn.StopVerifying();
+        } else {
+            for (const MidiEvent& event : events) {
+                const std::string changed = g_midiLearn.Observe(event, watched->MidiBinds());
+                if (!changed.empty())
+                    g_performKeyStatus = changed;
             }
         }
     } else if (g_playlistMidiLearn != PlaylistMidiListen::None) {
@@ -2161,13 +2418,12 @@ void DrainMidiInput() {
             const bool noteOn = event.kind == MidiEventKind::NoteOn && event.value > 0;
             if (event.kind != MidiEventKind::Cc && !noteOn)
                 continue;
-            PlaylistMidiBind& bind = g_playlistMidiLearn == PlaylistMidiListen::Next
-                ? g_playlist.midiNext
-                : g_playlist.midiPrev;
+            PlaylistMidiBind& bind = *MidiActionBindFor(g_playlistMidiLearn);
             PlaylistBindAssign(bind, event);
-            const char* which = g_playlistMidiLearn == PlaylistMidiListen::Next ? "Next" : "Prev";
-            g_performKeyStatus = std::string(which) + " bound to MIDI " + PlaylistBindBadge(bind);
+            g_performKeyStatus = std::string(MidiActionName(g_playlistMidiLearn)) + " bound to MIDI " + PlaylistBindBadge(bind);
+            const PlaylistMidiListen learned = g_playlistMidiLearn;
             g_playlistMidiLearn = PlaylistMidiListen::None;
+            SaveMidiAppBind(learned);
             playlistLearnSkip = static_cast<int>(index);
             break;
         }
@@ -2179,20 +2435,117 @@ void DrainMidiInput() {
     for (size_t index = 0; index < events.size(); ++index) {
         if (playlistLearnSkip >= 0 && static_cast<int>(index) == playlistLearnSkip)
             continue;
-        const MidiEvent& event = events[index];
-        // A playlist bind consumes the message so it does not also move a slider.
-        // Slider learn still applies the event, matching the previous path.
-        if (!sliderLearning
-            && (PlaylistBindConsumes(g_playlist.midiNext, event) || PlaylistBindConsumes(g_playlist.midiPrev, event))) {
-            if (PlaylistBindTriggers(g_playlist.midiNext, event))
-                PlaylistStep(1);
-            if (PlaylistBindTriggers(g_playlist.midiPrev, event))
-                PlaylistStep(-1);
+        if (buttonLearnSkip >= 0 && static_cast<int>(index) == buttonLearnSkip)
             continue;
+        const MidiEvent& event = events[index];
+        // An app button bind (Next, Prev, Play, Pause, Record) consumes the message so it does
+        // not also move a slider. Slider learn still applies the event, matching the previous path.
+        if (!sliderLearning) {
+            bool consumed = false;
+            const PlaylistMidiListen slots[] = {PlaylistMidiListen::Next, PlaylistMidiListen::Prev, PlaylistMidiListen::Play,
+                PlaylistMidiListen::Pause, PlaylistMidiListen::Record};
+            for (PlaylistMidiListen slot : slots) {
+                PlaylistMidiBind& bind = *MidiActionBindFor(slot);
+                if (!PlaylistBindConsumes(bind, event))
+                    continue;
+                consumed = true;
+                if (!PlaylistBindTriggers(bind, event))
+                    continue;
+                if (slot == PlaylistMidiListen::Next)
+                    PlaylistStep(1);
+                else if (slot == PlaylistMidiListen::Prev)
+                    PlaylistStep(-1);
+                else if (slot == PlaylistMidiListen::Record) {
+                    if (g_videoRecorder.is_recording())
+                        g_recordingStopRequested = true;
+                    else
+                        requestStartRecording();
+                } else if (slot == PlaylistMidiListen::Play || slot == PlaylistMidiListen::Pause) {
+                    // Idempotent: Play starts or resumes the playlist, Pause stops it.
+                    SetPlaylistAutoplay(slot == PlaylistMidiListen::Play);
+                }
+            }
+            if (consumed)
+                continue;
         }
         if (active != nullptr)
             active->ApplyMidiEvent(event, g_performKeyStatus);
     }
+#endif
+}
+
+// Sends only the LEDs whose wanted state changed since the last frame.
+void UpdateMidiLeds() {
+#ifdef RAYMARCHVIBE_HAS_MIDI
+    if (!g_midiOutput.IsOpen())
+        return;
+    ShaderEffect* active = dynamic_cast<ShaderEffect*>(FindEffectById(g_performLayout.ActiveNodeId()));
+    const int activeId = active != nullptr ? active->id : -1;
+    if (activeId != g_ledLastActiveNode) {
+        // A new shader or scene. Resend everything, in case the hardware drifted.
+        g_ledLastActiveNode = activeId;
+        g_ledMirror.Forget();
+    }
+    std::map<MidiLedKey, int> wanted;
+    std::vector<MidiLedKey> flashKeys;
+    if (active != nullptr)
+        active->CollectMidiLeds(wanted, flashKeys, MidiKnobLedCandidate());
+    const auto raise = [&wanted](const MidiLedKey& key, int value) {
+        const auto found = wanted.find(key);
+        if (found == wanted.end() || found->second < value)
+            wanted[key] = value;
+    };
+    // Play, Pause and Record follow the app. Next and Prev blink. Only notes have LEDs.
+    const auto noteKey = [](const PlaylistMidiBind& bind, MidiLedKey& key) {
+        if (!bind.bound || !bind.note)
+            return false;
+        key = MidiLedKey{};
+        key.channel = bind.channel;
+        key.number = bind.number;
+        return true;
+    };
+    MidiLedKey key;
+    // Playlist auto-advance: Play lit while it runs, Pause lit while it is stopped and the
+    // playlist has something in it. Both dark when the playlist is empty.
+    if (noteKey(*MidiActionBindFor(PlaylistMidiListen::Play), key))
+        raise(key, g_playlistAutoplay ? kMidiLedNoteLit : 0);
+    if (noteKey(*MidiActionBindFor(PlaylistMidiListen::Pause), key))
+        raise(key, !g_playlistAutoplay && !g_playlist.Empty() ? kMidiLedNoteLit : 0);
+    if (noteKey(*MidiActionBindFor(PlaylistMidiListen::Record), key))
+        raise(key, g_videoRecorder.is_recording() ? kMidiLedNoteLit : 0);
+    for (PlaylistMidiListen slot : {PlaylistMidiListen::Next, PlaylistMidiListen::Prev}) {
+        if (noteKey(*MidiActionBindFor(slot), key)) {
+            raise(key, 0);
+            flashKeys.push_back(key);
+        }
+    }
+    g_ledFlashable = std::set<MidiLedKey>(flashKeys.begin(), flashKeys.end());
+    const double now = glfwGetTime();
+    for (auto it = g_ledFlashUntil.begin(); it != g_ledFlashUntil.end();) {
+        if (now < it->second && g_ledFlashable.count(it->first) != 0) {
+            raise(it->first, kMidiLedNoteLit);
+            ++it;
+        } else {
+            it = g_ledFlashUntil.erase(it);
+        }
+    }
+    // A channel pressure meter decays on the hardware, so send the lit ones again every 200 ms.
+    if (now - g_meterLastResend >= 0.2) {
+        g_meterLastResend = now;
+        g_ledMirror.ForgetMeters();
+        if (g_probeIndex >= 0 && kMidiLedCandidateCount > g_probeIndex
+            && MidiLedCandidateMessage(g_probeIndex, g_probeStrip, true).key.pressure)
+            g_midiOutput.Send({MidiLedCandidateMessage(g_probeIndex, g_probeStrip, true)});
+    }
+    for (auto it = g_ledResendAgain.begin(); it != g_ledResendAgain.end();) {
+        if (now >= it->second) {
+            g_ledMirror.ForgetKey(it->first);
+            it = g_ledResendAgain.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    g_midiOutput.Send(g_ledMirror.Update(wanted));
 #endif
 }
 
@@ -2395,9 +2748,7 @@ static void BeginPlaylistMidiLearn(PlaylistMidiListen slot) {
     if (g_bindSession.Listening())
         g_performKeyStatus = g_bindSession.Cancel();
     g_playlistMidiLearn = slot;
-    g_performKeyStatus = slot == PlaylistMidiListen::Next
-        ? "Learning MIDI for Next. Move a control or play a note. Esc cancels."
-        : "Learning MIDI for Prev. Move a control or play a note. Esc cancels.";
+    g_performKeyStatus = std::string("Learning MIDI for ") + MidiActionName(slot) + ". Press a button or move a control. Esc cancels.";
 #endif
 }
 
@@ -2405,6 +2756,7 @@ static void ClearPlaylistMidiBind(PlaylistMidiListen slot, PlaylistMidiBind& bin
     PlaylistBindClear(bind);
     if (g_playlistMidiLearn == slot)
         g_playlistMidiLearn = PlaylistMidiListen::None;
+    SaveMidiAppBind(slot);
 }
 
 static void DrawPlaylistMidiControl(PlaylistMidiListen slot, PlaylistMidiBind& bind) {
@@ -2489,6 +2841,20 @@ static void RenderPlaylistTab() {
     ImGui::TextUnformatted(defaultDur.c_str());
     g_playlist.defaultTransition.duration = ClampTransitionDuration(g_playlist.defaultTransition.duration);
     ImGui::TextDisabled("Next: -> / PgDn   Prev: <- / PgUp");
+    if (ImGui::Button(g_playlistAutoplay ? "Pause##autoplay" : "Play##autoplay"))
+        SetPlaylistAutoplay(!g_playlistAutoplay);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Auto-advance through the playlist. Each entry stays shown for the seconds below, then the playlist moves on. Loop decides whether the end wraps or stops.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80.0f);
+    if (ImGui::InputFloat("s each##autoplay", &g_playlist.autoplaySeconds, 0.0f, 0.0f, "%.1f")) {
+        if (!(g_playlist.autoplaySeconds >= 1.0f))
+            g_playlist.autoplaySeconds = 1.0f;
+        if (g_playlist.autoplaySeconds > 3600.0f)
+            g_playlist.autoplaySeconds = 3600.0f;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Seconds each playlist entry stays shown while auto-advancing. 1 to 3600.");
 
     const float line = ImGui::GetFrameHeightWithSpacing();
     // Two control lines, plus slack so a MIDI badge can wrap inside the 320px panel.
@@ -2691,7 +3057,13 @@ void RenderMidiWindow() {
     const float refreshWidth = ImGui::CalcTextSize("Refresh").x + ImGui::GetStyle().FramePadding.x * 2.0f;
     ImGui::SetNextItemWidth(ImMax(1.0f, ImGui::GetContentRegionAvail().x - refreshWidth - midiGap));
     const char* midiPreview = g_midiDeviceName.empty() ? "None" : g_midiDeviceName.c_str();
-    if (ImGui::BeginCombo("##midiDevice", midiPreview)) {
+    const bool comboOpen = ImGui::BeginCombo("##midiDevice", midiPreview);
+    // A device plugged in after launch shows up each time the list is opened.
+    static bool s_comboWasOpen = false;
+    if (comboOpen && !s_comboWasOpen)
+        RefreshMidiPortList();
+    s_comboWasOpen = comboOpen;
+    if (comboOpen) {
         if (ImGui::Selectable("None", g_midiDeviceName.empty()))
             OpenMidiDevice("");
         for (int index = 0; index < static_cast<int>(g_midiPortNames.size()); ++index) {
@@ -2717,11 +3089,179 @@ void RenderMidiWindow() {
         ImGui::Text("Status: Connected to %s", g_midiDeviceName.c_str());
 
     if (g_lastMidiEvent.has_value())
-        ImGui::Text("Last message: %s", FormatLastMidiMessage(*g_lastMidiEvent).c_str());
+        ImGui::TextWrapped("Last message: %s", FormatLastMidiMessage(*g_lastMidiEvent).c_str());
     else
         ImGui::TextUnformatted("Last message: None");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Kind, channel, value and the raw bytes in hex. Shows every channel message the port sends.");
+    if (g_recentMidiMessages.size() > 1) {
+        ImGui::TextDisabled("Recent:");
+        for (size_t index = g_recentMidiMessages.size() - 1; index-- > 0;)
+            ImGui::TextDisabled("  %s", g_recentMidiMessages[index].c_str());
+    }
 
-    // Future input settings (sensitivity and the like) go below the last-message line.
+    ImGui::Separator();
+    ImGui::TextUnformatted("Button actions");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Learn picks the next button press (or a knob or fader). Play and Pause start and stop the playlist's auto-advance (Play on the Playlist tab does the same). Next and Prev are saved with the scene, the rest with your settings.");
+    const PlaylistMidiListen actionSlots[] = {PlaylistMidiListen::Play, PlaylistMidiListen::Pause, PlaylistMidiListen::Next,
+        PlaylistMidiListen::Prev, PlaylistMidiListen::Record};
+    for (PlaylistMidiListen slot : actionSlots) {
+        PlaylistMidiBind& bind = *MidiActionBindFor(slot);
+        ImGui::PushID(MidiActionName(slot));
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%-7s", MidiActionName(slot));
+        ImGui::SameLine(72.0f);
+        const bool listening = g_playlistMidiLearn == slot;
+        if (ImGui::Button(listening ? "...###learn" : "Learn###learn"))
+            BeginPlaylistMidiLearn(slot);
+        ImGui::SameLine();
+        if (ImGui::Button("Clear"))
+            ClearPlaylistMidiBind(slot, bind);
+        ImGui::SameLine();
+        const std::string badge = PlaylistBindBadge(bind);
+        if (badge.empty())
+            ImGui::TextDisabled("not bound");
+        else
+            ImGui::TextUnformatted(badge.c_str());
+        ImGui::PopID();
+    }
+
+    ImGui::Separator();
+    {
+        bool autoStrip = AutoBindStripButtons();
+        if (ImGui::Checkbox("Auto-bind strip buttons", &autoStrip)) {
+            const std::string error = SetAutoBindStripButtons(autoStrip);
+            if (!error.empty())
+                g_performKeyStatus = error;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Learning a slider from a strip's fader (pitch bend ch 1..8) or knob (CC 16..23) also binds that strip's buttons: M = set max, S = set min, R = reset, select = toggle lock. Notes already used by another bind are skipped. Right-click > Button bind still overrides one.");
+    }
+    if (g_midiOutput.IsOpen())
+        ImGui::Text("LED output: %s", g_midiOutput.OpenName().c_str());
+    else
+        ImGui::TextDisabled("LED output: none (this device has no output port, or no device is open)");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Lit buttons: Lock while locked, Record while recording, Play and Pause with the playlist auto-advance, and Max, Min, Reset, Next and Prev blink when pressed. The LED under a bound strip knob or fader uses the Knob LED message below, which is a guess until tried on your controller.");
+    {
+        // The knob LED rule and the probe that finds it. A bound knob or fader on a strip lights this LED.
+        int knobLed = MidiKnobLedCandidate();
+        std::string preview = knobLed < 0 ? std::string("None") : MidiLedCandidateLabel(knobLed, 0);
+        ImGui::SetNextItemWidth(ImMax(1.0f, ImGui::GetContentRegionAvail().x * 0.7f));
+        if (ImGui::BeginCombo("Knob LED message", preview.c_str())) {
+            if (ImGui::Selectable("None", knobLed < 0))
+                knobLed = -1;
+            for (int index = 0; index < kMidiLedCandidateCount; ++index) {
+                const std::string label = std::to_string(index + 1) + ": " + MidiLedCandidateLabel(index, 0);
+                if (ImGui::Selectable(label.c_str(), knobLed == index))
+                    knobLed = index;
+            }
+            ImGui::EndCombo();
+        }
+        if (knobLed != MidiKnobLedCandidate()) {
+            const std::string error = SetMidiKnobLedCandidate(knobLed);
+            if (!error.empty())
+                g_performKeyStatus = error;
+            g_ledMirror.Forget();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The message that lights the LED under a strip's knob while its knob or fader is bound. Shown for strip 1 (the strip number is added). The default is a channel pressure meter, sent again every 200 ms. Use Probe strip LEDs to find the one your controller answers to.");
+
+        ImGui::TextUnformatted("Probe strip LEDs");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(60.0f);
+        int stripNumber = g_probeStrip + 1;
+        if (ImGui::DragInt("strip##probe", &stripNumber, 0.1f, 1, 8)) {
+            stripNumber = std::min(8, std::max(1, stripNumber));
+            if (g_probeIndex >= 0 && g_midiOutput.IsOpen())
+                g_midiOutput.Send({MidiLedCandidateMessage(g_probeIndex, g_probeStrip, false)});
+            g_probeStrip = stripNumber - 1;
+            if (g_probeIndex >= 0 && g_midiOutput.IsOpen())
+                g_midiOutput.Send({MidiLedCandidateMessage(g_probeIndex, g_probeStrip, true)});
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!g_midiOutput.IsOpen());
+        if (ImGui::Button("Next probe")) {
+            if (g_probeIndex >= 0)
+                g_midiOutput.Send({MidiLedCandidateMessage(g_probeIndex, g_probeStrip, false)});
+            g_probeIndex = g_probeIndex + 1 < kMidiLedCandidateCount ? g_probeIndex + 1 : -1;
+            if (g_probeIndex >= 0) {
+                g_midiOutput.Send({MidiLedCandidateMessage(g_probeIndex, g_probeStrip, true)});
+                g_performKeyStatus = "Probe " + std::to_string(g_probeIndex + 1) + "/" + std::to_string(kMidiLedCandidateCount)
+                    + ": " + MidiLedCandidateLabel(g_probeIndex, g_probeStrip);
+            } else {
+                g_performKeyStatus = "Probe finished: everything off";
+            }
+            g_ledMirror.Forget();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Stop##probe") && g_probeIndex >= 0) {
+            g_midiOutput.Send({MidiLedCandidateMessage(g_probeIndex, g_probeStrip, false)});
+            g_probeIndex = -1;
+            g_ledMirror.Forget();
+            g_performKeyStatus = "Probe stopped: everything off";
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Each press turns the last probe off and sends the next one to this strip. Tell me which number lights an LED under the knob. The status line at the bottom shows the message. Stop turns it off.");
+        if (g_probeIndex >= 0)
+            ImGui::Text("Probe %d/%d: %s", g_probeIndex + 1, kMidiLedCandidateCount, MidiLedCandidateLabel(g_probeIndex, g_probeStrip).c_str());
+    }
+    {
+        // Sends one raw message, so the right LED message for a button or knob can be found by hand.
+        static int s_ledKind = 0;
+        static int s_ledChannel = 1;
+        static int s_ledNumber = 28;
+        static int s_ledValue = 127;
+        ImGui::TextUnformatted("LED test");
+        ImGui::SetNextItemWidth(70.0f);
+        ImGui::Combo("##ledKind", &s_ledKind, "Note\0CC\0");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(54.0f);
+        ImGui::DragInt("ch##led", &s_ledChannel, 0.2f, kMidiChannelMin, kMidiChannelMax);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(54.0f);
+        ImGui::DragInt("num##led", &s_ledNumber, 0.2f, 0, 127);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(54.0f);
+        ImGui::DragInt("val##led", &s_ledValue, 0.2f, 0, 127);
+        s_ledChannel = std::min(kMidiChannelMax, std::max(kMidiChannelMin, s_ledChannel));
+        s_ledNumber = std::min(127, std::max(0, s_ledNumber));
+        s_ledValue = std::min(127, std::max(0, s_ledValue));
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!g_midiOutput.IsOpen());
+        if (ImGui::Button("Send##led")) {
+            MidiLedMessage test;
+            test.key.cc = s_ledKind == 1;
+            test.key.channel = s_ledChannel;
+            test.key.number = s_ledNumber;
+            test.value = s_ledValue;
+            const std::array<unsigned char, 3> bytes = MidiLedBytes(test);
+            g_midiOutput.SendRaw(bytes.data(), 3);
+            char hex[32];
+            std::snprintf(hex, sizeof(hex), "%02X %02X %02X", bytes[0], bytes[1], bytes[2]);
+            g_performKeyStatus = std::string("LED test sent: ") + hex;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Sends this one message to the output port. A button LED is usually a note at 127 (on) or 0 (off). A V-Pot ring is CC 48 to 55.");
+    }
+
+    ImGui::Separator();
+    // Relative (endless) knobs only. An absolute knob or fader ignores this.
+    float sensitivity = MidiSensitivity();
+    ImGui::SetNextItemWidth(ImMax(1.0f, ImGui::GetContentRegionAvail().x * 0.55f));
+    if (ImGui::SliderFloat("Sensitivity", &sensitivity, kMidiSensitivityMin, kMidiSensitivityMax, "%.2f",
+            ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp))
+        SetMidiSensitivity(sensitivity, false);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        const std::string error = SetMidiSensitivity(sensitivity, true);
+        if (!error.empty())
+            g_performKeyStatus = error;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How far an endless knob moves a slider per click. 1.0 is a hundredth of its range. Faders and absolute knobs are not affected. Right-click a slider > MIDI knob mode to change a bind.");
 #else
     ImGui::TextDisabled("MIDI unavailable");
 #endif
@@ -2827,10 +3367,10 @@ void RenderHelpWindow() {
     ImGui::BulletText("Perform slider: wheel nudges (Shift fine, Ctrl coarse). Right-click a slider for Lock, Reset, Bind key and MIDI bind");
     ImGui::BulletText("Bind, in the menu bar after Audio, shows the L, R, B and M buttons on each slider. They stay hidden until you turn it on. A small L, B or M mark still appears on a locked or bound slider");
     ImGui::BulletText("B binds two keys. Click B, press the down key, then the up key. Esc cancels. Right-click B uses the next free pair: Q/E, R/F, T/G, Y/H, U/J");
-    ImGui::BulletText("M learns MIDI. Click M, then move a knob or fader. A badge such as 1:16 is the channel and CC (channels are 1-16). Esc, or clicking M again, cancels. Right-click M or the badge to unbind");
+    ImGui::BulletText("M learns MIDI. Click M, then move a knob or fader. A badge such as 1:16 is the channel and CC (channels are 1-16), 1:PB is a pitch bend fader, and 'rel' marks an endless knob (right-click the slider > MIDI knob mode to change it). Esc, or clicking M again, cancels. Right-click M or the badge to unbind");
     ImGui::BulletText("CC 0 is the slider minimum and CC 127 is the maximum. A checkbox is off for 0-63 and on for 64-127. A note turns a checkbox on and off. A number follows a CC only. A colour or vector sets every channel to that value");
     ImGui::BulletText("A locked slider ignores MIDI. A fader still moves unlocked sliders while a text field is focused. Glide eases a MIDI move the same way it eases the wheel");
-    ImGui::BulletText("View > MIDI picks a MIDI input. Refresh updates the list. None means nothing is open. If a port cannot be opened, the choice stays on None. The window also shows the most recent CC or note");
+    ImGui::BulletText("View > MIDI picks a MIDI input, binds Play, Pause, Next, Prev and Record to buttons, and has an LED test row. Right-click a slider > Button bind learns Set to max, Set to min, Reset and Toggle lock on separate buttons (the lock button lights while locked). Refresh updates the list. None means nothing is open. If a port cannot be opened, the choice stays on None. The window also shows the most recent CC or note");
     ImGui::BulletText("Hold a bound key to move that slider. A full range takes about 3 seconds. Shift is 10x slower, Ctrl is 4x faster. Ctrl wins if both are held");
     ImGui::BulletText("Glide, in the Perform header, eases the picture toward the sliders. 0 is instant. Higher values catch up more slowly, and 100%% settles in about 2 seconds. Keys still ramp the target. MIDI sets that same target, so the picture eases the same way");
     ImGui::BulletText("A locked slider ignores its keys. Typing in a text field does not move sliders or finish a bind");
@@ -2883,10 +3423,25 @@ void RenderKeyboardMap() {
                 std::string what;
                 if (row.hasCc)
                     what = FormatCcBadge(row.channel, row.cc);
+                if (row.hasCc && MidiEncoderIsRelative(row.encoder))
+                    what += " rel";
+                if (row.hasBend) {
+                    if (!what.empty())
+                        what += "  ";
+                    what += FormatBendBadge(row.bendChannel);
+                }
                 if (row.hasNote) {
                     if (!what.empty())
                         what += "  ";
                     what += FormatNoteBadge(row.noteChannel, row.note);
+                }
+                for (int index = 0; index < kMidiButtonActionCount; ++index) {
+                    const MidiButtonBind& button = row.buttons[static_cast<size_t>(index)];
+                    if (!button.has)
+                        continue;
+                    if (!what.empty())
+                        what += "  ";
+                    what += std::string(MidiButtonActionMark(static_cast<MidiButtonAction>(index))) + " " + FormatNoteBadge(button.channel, button.note);
                 }
                 ImGui::Bullet();
                 ImGui::TextUnformatted((row.displayName + "    " + what).c_str());
@@ -5979,6 +6534,10 @@ int main(int argc, char** argv) {
     DestroyOutputWindow();
     ReleaseOutputBlitProgram();
 
+#ifdef RAYMARCHVIBE_HAS_MIDI
+    // Every lit LED goes dark before the port closes.
+    ShutdownMidiLeds();
+#endif
     g_scene.clear();
     g_transitions.Shutdown();
     finishRecordingTake();
@@ -6171,6 +6730,8 @@ void processInput(GLFWwindow *window, float deltaTime) {
         RampActiveShader(window, deltaTime, textInput);
     // MIDI is not paused for a text field. A hardware fader should keep moving the target.
     DrainMidiInput();
+    UpdatePlaylistAutoplay();
+    UpdateMidiLeds();
 }
 void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
     (void)window;
@@ -6545,7 +7106,9 @@ void LoadScene(const std::string& filePath) {
 #ifdef RAYMARCHVIBE_HAS_MIDI
     // A scene with no device stays on None and does not replace the status line.
     // A named port is opened, and a missing port falls back to None.
+    g_ledMirror.Forget();
     if (midiDevice.empty()) {
+        ShutdownMidiLeds();
         g_midiInput.Close();
         g_midiDeviceName.clear();
     } else {

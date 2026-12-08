@@ -109,6 +109,11 @@ public:
     // Writes the target through SetTarget. A locked slider is left alone.
     // A text field does not block this. Notes drive checkboxes only.
     void ApplyMidiEvent(const MidiEvent& event, std::string& status);
+    // LED state for this node's MIDI binds. `wanted` is keyed by LED and holds the value to show
+    // (a lit note is 127, a lit knob ring is kMidiKnobLedLit). A lock button is lit while its
+    // slider is locked. `flashOnPress` collects the buttons that blink when pressed.
+    // `knobLedCandidate` picks the message that lights the LED under a bound strip's knob or fader (-1: none).
+    void CollectMidiLeds(std::map<MidiLedKey, int>& wanted, std::vector<MidiLedKey>& flashOnPress, int knobLedCandidate) const;
     const MidiBindingTable& MidiBinds() const { return m_midi; }
     MidiBindingTable& MidiBinds() { return m_midi; }
 
@@ -147,6 +152,7 @@ private:
     std::string MidiLearnCaption(const ShaderToyUniformControl& control) const;
     std::string MidiBadgeText(const ShaderToyUniformControl& control) const;
     std::string ClearMidiBinding(const ShaderToyUniformControl& control, const std::string& label);
+    void RunMidiButton(ShaderToyUniformControl& control, MidiButtonAction action, std::string& status);
     void SyncKeybindsToControls();
     void SyncMidiBindingsToControls();
     void RebuildPaletteFromBase(ShaderToyUniformControl& control);

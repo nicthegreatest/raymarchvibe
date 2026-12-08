@@ -75,9 +75,75 @@ void IndicatorTextAndTooltip() {
     CHECK(SliderControlIndicatorTooltip(lockMidi) == "Locked\nMIDI bound");
 }
 
+void MidiSensitivityDefaultsAndClamps() {
+    CHECK(PerformSliderControlsPrefs{}.midiSensitivity == 1.0f);
+    // An older perform.json has no key and keeps 1.0.
+    CHECK(PerformSliderControlsPrefs::FromJson(nlohmann::json::object()).midiSensitivity == 1.0f);
+    PerformSliderControlsPrefs prefs;
+    prefs.midiSensitivity = 2.5f;
+    CHECK(PerformSliderControlsPrefs::FromJson(prefs.ToJson()).midiSensitivity == 2.5f);
+    CHECK(PerformSliderControlsPrefs::FromJson(nlohmann::json{{"midiSensitivity", 99}}).midiSensitivity == kMidiSensitivityMax);
+    CHECK(PerformSliderControlsPrefs::FromJson(nlohmann::json{{"midiSensitivity", -4}}).midiSensitivity == kMidiSensitivityMin);
+    CHECK(PerformSliderControlsPrefs::FromJson(nlohmann::json{{"midiSensitivity", "fast"}}).midiSensitivity == 1.0f);
+    CHECK(ClampMidiSensitivity(0.0f / 0.0f) == 1.0f);
+}
+
+void MidiActionBindsSaveAndOldFilesLoad() {
+    // An older perform.json has none of them.
+    const PerformSliderControlsPrefs none = PerformSliderControlsPrefs::FromJson(nlohmann::json{{"showSliderControls", true}});
+    CHECK(!none.midiPlay.bound && !none.midiPause.bound && !none.midiRecord.bound);
+    CHECK(!PerformSliderControlsPrefs{}.ToJson().contains("midiActions"));
+
+    PerformSliderControlsPrefs prefs;
+    PlaylistMidiBind play;
+    play.bound = true;
+    play.note = true;
+    play.channel = 1;
+    play.number = 94;
+    prefs.midiPlay = play;
+    PlaylistMidiBind record;
+    record.bound = true;
+    record.channel = 2;
+    record.number = 7;
+    prefs.midiRecord = record;
+    const nlohmann::json saved = prefs.ToJson();
+    CHECK(saved["midiActions"]["play"]["note"] == 94);
+    CHECK(!saved["midiActions"].contains("pause"));
+    const PerformSliderControlsPrefs back = PerformSliderControlsPrefs::FromJson(saved);
+    CHECK(back.midiPlay.bound && back.midiPlay.note && back.midiPlay.number == 94);
+    CHECK(back.midiRecord.bound && !back.midiRecord.note && back.midiRecord.channel == 2 && back.midiRecord.number == 7);
+    CHECK(!back.midiPause.bound);
+    // A bad entry is unbound, and the others still load.
+    const PerformSliderControlsPrefs odd = PerformSliderControlsPrefs::FromJson(
+        nlohmann::json{{"midiActions", {{"play", {{"channel", 99}, {"note", 1}}}, {"pause", 4}, {"record", {{"channel", 1}, {"cc", 5}}}}}});
+    CHECK(!odd.midiPlay.bound && !odd.midiPause.bound && odd.midiRecord.bound);
+}
+
+void StripPrefsRoundTripAndOldFilesLoad() {
+    const PerformSliderControlsPrefs fresh = PerformSliderControlsPrefs::FromJson(nlohmann::json{{"showSliderControls", true}});
+    CHECK(fresh.autoBindStripButtons && fresh.midiKnobLed == kMidiLedCandidateDefault);
+    const nlohmann::json defaults = PerformSliderControlsPrefs{}.ToJson();
+    CHECK(!defaults.contains("autoBindStripButtons") && !defaults.contains("midiKnobLed"));
+
+    PerformSliderControlsPrefs prefs;
+    prefs.autoBindStripButtons = false;
+    prefs.midiKnobLed = 3;
+    const PerformSliderControlsPrefs back = PerformSliderControlsPrefs::FromJson(prefs.ToJson());
+    CHECK(!back.autoBindStripButtons && back.midiKnobLed == 3);
+    prefs.midiKnobLed = -1; // None
+    CHECK(PerformSliderControlsPrefs::FromJson(prefs.ToJson()).midiKnobLed == -1);
+    // Out of range or the wrong type keeps the default.
+    const PerformSliderControlsPrefs odd = PerformSliderControlsPrefs::FromJson(
+        nlohmann::json{{"autoBindStripButtons", "no"}, {"midiKnobLed", 99}});
+    CHECK(odd.autoBindStripButtons && odd.midiKnobLed == kMidiLedCandidateDefault);
+}
+
 } // namespace
 
 void TestPerformSliderControls() {
+    StripPrefsRoundTripAndOldFilesLoad();
+    MidiActionBindsSaveAndOldFilesLoad();
+    MidiSensitivityDefaultsAndClamps();
     PrefsDefaultHidden();
     PrefsRoundTrip();
     PrefsTolerateMissingAndGarbage();

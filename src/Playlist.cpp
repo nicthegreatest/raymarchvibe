@@ -1,5 +1,7 @@
 #include "Playlist.h"
 
+#include <cmath>
+
 namespace {
 
 nlohmann::json BindToJson(const PlaylistMidiBind& bind) {
@@ -197,6 +199,8 @@ nlohmann::json PlaylistModel::ToJson() const {
         object["midiNext"] = BindToJson(midiNext);
     if (midiPrev.bound)
         object["midiPrev"] = BindToJson(midiPrev);
+    if (autoplaySeconds != 10.0f)
+        object["autoplaySeconds"] = autoplaySeconds;
     return object;
 }
 
@@ -226,6 +230,11 @@ PlaylistModel PlaylistModel::FromJson(const nlohmann::json& object) {
             ReadBind(object["midiNext"], model.midiNext);
         if (object.contains("midiPrev"))
             ReadBind(object["midiPrev"], model.midiPrev);
+        if (object.contains("autoplaySeconds") && object["autoplaySeconds"].is_number()) {
+            const float seconds = object["autoplaySeconds"].get<float>();
+            if (std::isfinite(seconds) && seconds >= 1.0f && seconds <= 3600.0f)
+                model.autoplaySeconds = seconds;
+        }
     } catch (const std::exception&) {
         return PlaylistModel{};
     }
@@ -281,4 +290,12 @@ std::string PlaylistBindBadge(const PlaylistMidiBind& bind) {
     if (bind.note)
         return std::to_string(bind.channel) + ":note " + std::to_string(bind.number);
     return std::to_string(bind.channel) + ":" + std::to_string(bind.number);
+}
+
+nlohmann::json PlaylistBindToJson(const PlaylistMidiBind& bind) {
+    return BindToJson(bind);
+}
+
+bool PlaylistBindFromJson(const nlohmann::json& object, PlaylistMidiBind& bind) {
+    return ReadBind(object, bind);
 }

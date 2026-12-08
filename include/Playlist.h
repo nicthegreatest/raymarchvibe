@@ -36,6 +36,10 @@ public:
     std::optional<TransitionSettings> wrapTransition;
     PlaylistMidiBind midiNext;
     PlaylistMidiBind midiPrev;
+    // Auto-advance: seconds one entry stays shown before the playlist moves to the next,
+    // counted from when it went live (so the transition is inside it). Loop decides
+    // whether the end wraps or stops. Saved with the playlist.
+    float autoplaySeconds = 10.0f;
 
     PlaylistModel();
 
@@ -89,3 +93,7 @@ void PlaylistBindAssign(PlaylistMidiBind& bind, const MidiEvent& event);
 void PlaylistBindClear(PlaylistMidiBind& bind);
 // "1:16" or "1:note 48". Empty when unbound.
 std::string PlaylistBindBadge(const PlaylistMidiBind& bind);
+
+// Saved form: {"channel":1,"note":48} or {"channel":1,"cc":16}. A bad object reads as unbound.
+nlohmann::json PlaylistBindToJson(const PlaylistMidiBind& bind);
+bool PlaylistBindFromJson(const nlohmann::json& object, PlaylistMidiBind& bind);
