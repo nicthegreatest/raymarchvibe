@@ -104,6 +104,19 @@ Every shader therefore has to re-implement per-band log windows, a sensitivity c
 
 **Compatibility.** Items 1, 2 and 5 change existing `iAudioBands` values, so the in-repo shaders need retuning (as with the v2.3 contract change). Items 3, 4 and 6 are additive. Suggested order: 3 and 6 first (additive, immediate shader benefit), then 1, 2 and 5 together with a retune pass.
 
+## Shader bugs (added 2026-12-06)
+
+- [ ] **Debug View 1 shows no measurements.** Setting Debug View to 1 opens the debug overlay, but no meters or readings are drawn. This probably regressed with the recent changes: the slider-group retagging (int/float type changes), the smooth-recursion edits, or the drivesPhase switch (commits dbd8850, b0b1abe). Find which shader(s) Nic saw it in. Check the `u_debugView` branch in the shaders that have it (neon_truchet_city_v2, cathedral corridors, IFS temple, Mandelbox v3, moonlit forest v3/v4, tusi_couple, the starters). Compare against the pre-change backups in `backups/shaders-2026-12-06-*`. Possible causes: the int-to-float uniform type (an `== 1` comparison on a float slider), or audio bands not reaching the debug path.
+
+## Shader testing backlog (added 2026-12-08, parked while creating)
+- [ ] **Neon Truchet City v2: audio and Debug View check.** Confirm the audio reactivity in the app, then check Debug View once the Debug View bug above is fixed.
+- [ ] **Neon Truchet City v2: Stage 4 EQ tuning.** Tune the audio response with the app EQ.
+- [ ] **Smooth-recursion shaders: play-test.** Drag each control through whole numbers and check there is no snapping, ghosting or tearing: dna_helix_morph, RecursiveRubiksCube, apollonian_network_improved, infinite_cathedral_corridor_v2, kaleidoscopic_ifs_temple, mandelbox_dive_v3, organic_fractal_tree, recursive_dna_helix, tusi_couple.
+- [ ] **drivesPhase speed sliders: play-test.** Move the speed/rate sliders mid-animation in the 16 shaders switched to `u_*Phase` and check there are no jumps. Known remaining jump: filter_movement `u_linear_velocity` (vec2, needs vec2 phase support in the app).
+- [ ] **Shimmer filtering pass (SHADER_TECHNIQUES §9.17.2).** Apply `fwidth` filtering, in priority order: cathedral v2 checker floor and ornament lines; cathedral v1 checker, mortar and glass; IFS temple floor grooves and rings; neon truchet v1 ground seams and window grid; neon v2 sky panel grid; forest v3/v4 leaf cells.
+- [ ] **Fog upgrades (§9.17.1).** Moonlit forest v3/v4: integrate each fog step analytically to cut banding and maybe fewer steps (the perf win). Elsewhere, analytic height fog is a looks upgrade only (cathedrals, neon truchet v1/v2).
+- [ ] **Optional smoothing follow-ups:** bezier_fractal_visualizer complexity snapping (treble drives the count), moonlit forest `u_branchDetail`.
+
 ## Textures (still planned; Phase 1 shipped, see `documentation/TEXTURES.md`)
 
 - [ ] **Cubemaps** (`samplerCube`, six-face PNG loader, no vertical flip) for metal reflections; the library's `cubemaps/` is ready.

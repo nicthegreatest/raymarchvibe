@@ -159,6 +159,90 @@ int MidiStripButtonNote(MidiButtonAction action, int strip) {
     return 0;
 }
 
+std::string MidiColourDialUniform(const std::string& uniformName, MidiColourDial dial) {
+    switch (dial) {
+    case MidiColourDial::Brightness: return uniformName + "#bright";
+    case MidiColourDial::Saturation: return uniformName + "#sat";
+    case MidiColourDial::Hue: break;
+    }
+    return uniformName;
+}
+
+bool MidiSplitColourDialUniform(const std::string& uniform, std::string& base, MidiColourDial& dial) {
+    const size_t hash = uniform.find('#');
+    if (hash == std::string::npos) {
+        base = uniform;
+        dial = MidiColourDial::Hue;
+        return false;
+    }
+    base = uniform.substr(0, hash);
+    const std::string tail = uniform.substr(hash + 1);
+    if (tail == "bright") {
+        dial = MidiColourDial::Brightness;
+        return true;
+    }
+    if (tail == "sat") {
+        dial = MidiColourDial::Saturation;
+        return true;
+    }
+    base = uniform;
+    dial = MidiColourDial::Hue;
+    return false;
+}
+
+const char* MidiColourDialName(MidiColourDial dial) {
+    switch (dial) {
+    case MidiColourDial::Hue: return "hue";
+    case MidiColourDial::Brightness: return "brightness";
+    case MidiColourDial::Saturation: return "saturation";
+    }
+    return "hue";
+}
+
+std::string FormatMidiColourStripStatus(const MidiStripButtons& result) {
+    if (result.strip < 0)
+        return {};
+    std::string text = "Strip " + std::to_string(result.strip + 1) + ": colour bound; ";
+    text += result.hueOnFader ? "fader=hue" : "knob=hue";
+    if (result.brightBound)
+        text += " fader=bright";
+    const auto has = [&](MidiButtonAction action) {
+        const size_t index = static_cast<size_t>(action);
+        return result.bound[index] || result.kept[index];
+    };
+    const auto skipped = [&](MidiButtonAction action) { return result.skipped[static_cast<size_t>(action)]; };
+    std::string skips;
+    const auto addSkip = [&skips](const char* what) {
+        skips += skips.empty() ? "" : " ";
+        skips += what;
+    };
+    if (result.brightSkipped && !result.hueOnFader)
+        addSkip("fader");
+    if (result.palette) {
+        if (has(MidiButtonAction::SetMax) && has(MidiButtonAction::SetMin))
+            text += " M/S=harmony";
+        else if (has(MidiButtonAction::SetMax))
+            text += " M=harmony+";
+        else if (has(MidiButtonAction::SetMin))
+            text += " S=harmony-";
+        if (skipped(MidiButtonAction::SetMax))
+            addSkip("M");
+        if (skipped(MidiButtonAction::SetMin))
+            addSkip("S");
+    }
+    if (has(MidiButtonAction::Reset))
+        text += " R=reset";
+    else if (skipped(MidiButtonAction::Reset))
+        addSkip("R");
+    if (has(MidiButtonAction::ToggleLock))
+        text += " Sel=lock";
+    else if (skipped(MidiButtonAction::ToggleLock))
+        addSkip("Sel");
+    if (!skips.empty())
+        text += "; skipped " + skips + " (in use)";
+    return text;
+}
+
 std::string FormatMidiStripStatus(const MidiStripButtons& result) {
     if (result.strip < 0)
         return {};
@@ -518,6 +602,88 @@ bool MidiBindingTable::AssignButton(int nodeId, const std::string& uniformName, 
     return true;
 }
 
+bool MidiBindingTable::CcInUse(int nodeId, int channel, int cc, const std::string& exceptUniform) const {
+    for (const auto& item : m_binds) {
+        if (item.first.nodeId == nodeId && item.first.uniformName != exceptUniform && item.second.hasCc
+            && item.second.channel == channel && item.second.cc == cc)
+            return true;
+    }
+    return false;
+}
+
+bool MidiBindingTable::BendInUse(int nodeId, int channel, const std::string& exceptUniform) const {
+    for (const auto& item : m_binds) {
+        if (item.first.nodeId == nodeId && item.first.uniformName != exceptUniform && item.second.hasBend
+            && item.second.bendChannel == channel)
+            return true;
+    }
+    return false;
+}
+
+void MidiBindingTable::SetDialAuto(int nodeId, const std::string& uniformName, bool autoDial) {
+    const auto found = m_binds.find(Key{nodeId, uniformName});
+    if (found != m_binds.end())
+        found->second.autoDial = autoDial;
+}
+
+void MidiBindingTable::ClearAutoDials(int nodeId, const std::string& uniformName) {
+    const auto found = m_binds.find(Key{nodeId, MidiColourDialUniform(uniformName, MidiColourDial::Brightness)});
+    if (found != m_binds.end() && found->second.autoDial)
+        m_binds.erase(found);
+}
+
+bool MidiBindingTable::ClearColourDials(int nodeId, const std::string& uniformName) {
+    bool any = m_binds.erase(Key{nodeId, MidiColourDialUniform(uniformName, MidiColourDial::Brightness)}) > 0;
+    any = m_binds.erase(Key{nodeId, MidiColourDialUniform(uniformName, MidiColourDial::Saturation)}) > 0 || any;
+    return any;
+}
+
+MidiStripButtons MidiBindingTable::AutoBindColourStrip(int nodeId, const std::string& uniformName, const std::string& displayName,
+    bool palette, const std::function<bool(int channel, int note)>& noteUsedElsewhere,
+    const std::function<bool(int channel, int cc)>& ccUsedElsewhere) {
+    const std::string brightName = MidiColourDialUniform(uniformName, MidiColourDial::Brightness);
+    // This colour's earlier automatic brightness bind goes first. One made by hand stays.
+    ClearAutoDials(nodeId, uniformName);
+
+    const std::optional<MidiBinding> main = Find(nodeId, uniformName);
+    const std::optional<int> strip = main.has_value() ? MidiStripFromBinding(*main) : std::nullopt;
+    bool hueOnFader = false;
+    bool brightBound = false;
+    bool brightSkipped = false;
+    if (strip.has_value()) {
+        if (main->hasBend) {
+            // Learned from the fader: hue goes to the strip's knob when it is free.
+            const int knobCc = 16 + *strip;
+            const bool taken = CcInUse(nodeId, kMidiChannelMin, knobCc, uniformName)
+                || (ccUsedElsewhere && ccUsedElsewhere(kMidiChannelMin, knobCc));
+            if (taken)
+                hueOnFader = true;
+            else
+                AssignCc(nodeId, uniformName, kMidiChannelMin, knobCc, displayName, MidiEncoder::RelativeSignedBit);
+        }
+        if (hueOnFader) {
+            brightSkipped = true; // the fader is already the hue
+        } else if (Find(nodeId, brightName).has_value()) {
+            brightBound = true; // the user's own brightness bind stays
+        } else {
+            const int bendChannel = *strip + 1;
+            if (BendInUse(nodeId, bendChannel, brightName)) {
+                brightSkipped = true;
+            } else if (AssignPitchBend(nodeId, brightName, bendChannel, displayName + " brightness")) {
+                SetDialAuto(nodeId, brightName, true);
+                brightBound = true;
+            }
+        }
+    }
+    MidiStripButtons result = AutoBindStrip(nodeId, uniformName, displayName, noteUsedElsewhere, palette ? 0xFu : 0xCu);
+    result.colour = true;
+    result.palette = palette;
+    result.hueOnFader = hueOnFader;
+    result.brightBound = brightBound;
+    result.brightSkipped = brightSkipped;
+    return result;
+}
+
 void MidiBindingTable::ClearAutoButtons(int nodeId, const std::string& uniformName) {
     const auto found = m_binds.find(Key{nodeId, uniformName});
     if (found == m_binds.end())
@@ -545,7 +711,7 @@ bool MidiBindingTable::NoteInUse(int nodeId, int channel, int note, const std::s
 }
 
 MidiStripButtons MidiBindingTable::AutoBindStrip(int nodeId, const std::string& uniformName, const std::string& displayName,
-    const std::function<bool(int channel, int note)>& usedElsewhere) {
+    const std::function<bool(int channel, int note)>& usedElsewhere, unsigned allowedMask) {
     MidiStripButtons result;
     ClearAutoButtons(nodeId, uniformName);
     const std::optional<MidiBinding> binding = Find(nodeId, uniformName);
@@ -562,6 +728,8 @@ MidiStripButtons MidiBindingTable::AutoBindStrip(int nodeId, const std::string& 
             result.kept[index] = true;
             continue;
         }
+        if (((allowedMask >> index) & 1u) == 0)
+            continue;
         const int note = MidiStripButtonNote(action, *strip);
         // The slider's own other buttons count too, so one note never fires two actions.
         bool inUse = NoteInUse(nodeId, kMidiChannelMin, note, uniformName)
@@ -617,6 +785,7 @@ bool MidiBindingTable::AssignCc(int nodeId, const std::string& uniformName, int 
     MidiBinding& binding = m_binds[Key{nodeId, uniformName}];
     binding.hasCc = true;
     binding.hasBend = false;
+    binding.autoDial = false; // a bind made by hand is not an automatic one
     binding.channel = channel;
     binding.cc = cc;
     binding.encoder = encoder;
@@ -642,6 +811,7 @@ bool MidiBindingTable::AssignPitchBend(int nodeId, const std::string& uniformNam
     MidiBinding& binding = m_binds[Key{nodeId, uniformName}];
     binding.hasBend = true;
     binding.hasCc = false;
+    binding.autoDial = false;
     binding.bendChannel = channel;
     binding.encoder = MidiEncoder::Absolute;
     if (!displayName.empty())
@@ -731,6 +901,7 @@ std::vector<MidiBindRow> MidiBindingTable::Rows(int nodeId) const {
         row.bendChannel = item.second.bendChannel;
         row.encoder = item.second.encoder;
         row.buttons = item.second.buttons;
+        row.autoDial = item.second.autoDial;
         rows.push_back(std::move(row));
     }
     return rows;
@@ -950,6 +1121,8 @@ nlohmann::json MidiBindingsToJson(const MidiBindingTable& table, int nodeId) {
             }
             entry["buttons"] = std::move(buttons);
         }
+        if (row.autoDial)
+            entry["auto"] = true;
         object[row.uniformName] = std::move(entry);
     }
     return object;
@@ -1006,6 +1179,8 @@ void LoadMidiBindingsFromJson(MidiBindingTable& table, int nodeId, const nlohman
                 table.AssignNote(nodeId, name, noteChannel, note, name);
             if (wantsBend)
                 table.AssignPitchBend(nodeId, name, bendChannel, name);
+            if ((wantsCc || wantsBend || wantsNote) && entry.contains("auto") && entry["auto"].is_boolean() && entry["auto"].get<bool>())
+                table.SetDialAuto(nodeId, name, true);
             if (wantsButtons) {
                 for (int index = 0; index < kMidiButtonActionCount; ++index) {
                     const MidiButtonAction action = static_cast<MidiButtonAction>(index);

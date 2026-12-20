@@ -307,6 +307,24 @@ static std::string HarmonyTypeToString(HarmonyType type);
 static HarmonyType StringToHarmonyType(const std::string& str);
 ```
 
+## MIDI colour dials (SMC Mixer)
+
+A colour or palette control has three MIDI dials. They change the Base Color (the control's own RGB), so the palette, harmony and Sync regenerate from it exactly as they do when you use the picker.
+
+| Dial | Bound from | What it does |
+|---|---|---|
+| Hue | the control's own MIDI bind (a strip knob, CC 16 to 23) | Moves round the wheel and wraps past 360. A relative knob steps a hundredth of the wheel per click at sensitivity 1. An absolute control maps 0 to 1 onto the whole wheel. |
+| Brightness | a strip fader (pitch bend ch 1 to 8) | One axis. 0 is black, 0.5 is the pure colour at the current hue and saturation, 1 is white. |
+| Saturation | right-click > MIDI bind dial > Saturation... (not auto-bound) | 0 is grey, 1 is full colour. |
+
+Hue is kept through black, white and grey. The control remembers the hue, saturation and brightness behind its RGB, and reads the RGB afresh only when something else (the picker, Reset, Sync) changed it.
+
+**Strip binding.** Right-click a colour or palette control > MIDI bind hue (strip)... and move a strip's knob or fader. With View > MIDI > Auto-bind strip buttons on, the whole strip is bound: knob = hue, fader = brightness, M = harmony next, S = harmony previous (palettes only), R = reset to default, select = lock. A plain colour (no `"palette": true`) gets no M or S. A fader learned first moves hue onto the strip's knob when that CC is free. Anything already bound elsewhere is skipped, never taken, and named in the status line.
+
+**Glide.** With Glide above 0 a colour eases in OKLCH (linear light to OKLab, lightness and chroma linear, hue by the shortest way round), so a hue sweep stays clean instead of passing through grey.
+
+A Sync-mode colour is rewritten from its primary control every frame, so dials on it do not last. Bind the primary.
+
 ## Contributing
 
 When adding new harmony algorithms:

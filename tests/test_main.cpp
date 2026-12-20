@@ -25,6 +25,7 @@ void TestSliderGroups();
 void TestSliderKeybinds();
 void TestSliderGlide();
 void TestMidiMap();
+void TestColourDial();
 void TestPlaylist();
 void TestTextures();
 
@@ -52,6 +53,7 @@ int main() {
     TestSliderKeybinds();
     TestSliderGlide();
     TestMidiMap();
+    TestColourDial();
     TestPlaylist();
     TestTextures();
     std::cout << Checks().passed << " passed, " << Checks().failed << " failed\n";

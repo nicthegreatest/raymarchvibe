@@ -183,6 +183,8 @@ struct MidiBinding {
     // Applies to the CC only.
     MidiEncoder encoder = MidiEncoder::Absolute;
     std::array<MidiButtonBind, kMidiButtonActionCount> buttons{};
+    // A colour dial bind (brightness) made by the strip auto-bind. Dropped when the strip is rebound.
+    bool autoDial = false;
 };
 
 struct MidiBindRow {
@@ -198,6 +200,7 @@ struct MidiBindRow {
     int bendChannel = kMidiChannelMin;
     MidiEncoder encoder = MidiEncoder::Absolute;
     std::array<MidiButtonBind, kMidiButtonActionCount> buttons{};
+    bool autoDial = false; // a colour dial bind made by the strip auto-bind
 };
 
 // The action a note-on triggers on this binding, if any. Nothing for note-off, velocity 0, or another note.
@@ -210,15 +213,33 @@ std::optional<int> MidiStripFromBinding(const MidiBinding& binding);
 // They map to Reset, Set to min, Set to max and Toggle lock.
 int MidiStripButtonNote(MidiButtonAction action, int strip);
 
+// A colour control has three dials. Hue is the control's own bind (its name). Brightness and
+// saturation are separate binds kept under "<name>#bright" and "<name>#sat", so one colour can
+// have a knob on hue and a fader on brightness. '#' cannot be in a GLSL name.
+enum class MidiColourDial { Hue, Brightness, Saturation };
+std::string MidiColourDialUniform(const std::string& uniformName, MidiColourDial dial);
+// True when `uniform` is a dial's bind name. `base` and `dial` are filled either way (Hue for a plain name).
+bool MidiSplitColourDialUniform(const std::string& uniform, std::string& base, MidiColourDial& dial);
+const char* MidiColourDialName(MidiColourDial dial); // "hue", "brightness", "saturation"
+
 struct MidiStripButtons {
     int strip = -1;       // -1: this bind is not on a strip
     bool fader = false;   // pitch bend, else a knob
+    // Colour controls: knob is hue and fader is brightness. Harmony next and previous take the Set to
+    // max and Set to min slots (palettes only).
+    bool colour = false;
+    bool palette = false;
+    bool hueOnFader = false;     // the knob's CC was in use, so the fader stays as hue
+    bool brightBound = false;
+    bool brightSkipped = false;
     bool bound[kMidiButtonActionCount] = {};
     bool skipped[kMidiButtonActionCount] = {};  // the note is in use somewhere else
     bool kept[kMidiButtonActionCount] = {};     // this slider already had its own button for the action
 };
 // "Strip 5: fader bound; M=max S=min R=reset Sel=lock" and "; skipped M (note in use)".
 std::string FormatMidiStripStatus(const MidiStripButtons& result);
+// "Strip 8: colour bound; knob=hue fader=bright M/S=harmony R=reset Sel=lock".
+std::string FormatMidiColourStripStatus(const MidiStripButtons& result);
 
 // Bindings for every node. Clash checks look at one node id only.
 class MidiBindingTable {
@@ -250,8 +271,27 @@ public:
     // already set on this slider stays, and a note in use anywhere else (here, or
     // `usedElsewhere`, for app binds) is skipped, never taken. This slider's earlier auto
     // buttons are dropped first. A bind that is not on a strip just drops them.
+    // `allowedMask` has bit n set for button action n (max 0, min 1, reset 2, lock 3). A colour that is not a
+    // palette has no harmony to step, so it passes 0xC.
     MidiStripButtons AutoBindStrip(int nodeId, const std::string& uniformName, const std::string& displayName,
-        const std::function<bool(int channel, int note)>& usedElsewhere);
+        const std::function<bool(int channel, int note)>& usedElsewhere, unsigned allowedMask = 0xF);
+    // The colour version: the knob is hue, the fader is brightness. A colour learned from a strip's fader
+    // moves hue to that strip's knob (CC 16 + strip) when that CC is free, and the fader becomes brightness.
+    // Then the buttons as above. Nothing in use anywhere else is taken, the bind for brightness included.
+    // `ccUsedElsewhere` is the same idea for app binds on a CC. A brightness or saturation bind the user made
+    // by hand is kept.
+    MidiStripButtons AutoBindColourStrip(int nodeId, const std::string& uniformName, const std::string& displayName, bool palette,
+        const std::function<bool(int channel, int note)>& noteUsedElsewhere,
+        const std::function<bool(int channel, int cc)>& ccUsedElsewhere);
+    // True when another uniform on this node uses this CC, or pitch bend channel.
+    bool CcInUse(int nodeId, int channel, int cc, const std::string& exceptUniform) const;
+    bool BendInUse(int nodeId, int channel, const std::string& exceptUniform) const;
+    // Marks a bind as a strip auto-bind dial bind (or not).
+    void SetDialAuto(int nodeId, const std::string& uniformName, bool autoDial);
+    // Drops this colour's automatic brightness bind (not one made by hand).
+    void ClearAutoDials(int nodeId, const std::string& uniformName);
+    // Drops the colour's brightness and saturation binds and returns true when any existed.
+    bool ClearColourDials(int nodeId, const std::string& uniformName);
     // True when that button was bound.
     bool ClearButton(int nodeId, const std::string& uniformName, MidiButtonAction action);
 

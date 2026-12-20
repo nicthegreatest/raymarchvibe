@@ -32,7 +32,7 @@ Vendored in this repository, so nothing to download: GLAD (`src/glad.c`, headers
 
 GLM is system-first: CMake tries `find_package(glm)` and only downloads a pinned copy (tag 1.0.1) if no system install exists. `libglm-dev` is therefore optional; pass `-DRAYMARCHVIBE_FETCH_GLM=OFF` to require the system package instead.
 
-FFmpeg n5.1.2 is also downloaded and compiled from source on the first build (`ExternalProject`, static, H.264 through libx264). That takes a while, and is why `libx264-dev` is required below.
+FFmpeg n5.1.2 is also downloaded and compiled from source on the first build (`ExternalProject`, static, H.264 through OpenH264, built without FFmpeg's GPL parts). That takes a while, and is why the OpenH264 development files are required below.
 
 The GLFW here is built from source, Wayland included, so GLFW's own X11/Wayland dependencies are needed — the `libglfw3-dev` package is not used at all.
 
@@ -43,13 +43,13 @@ sudo apt update
 sudo apt install build-essential cmake libglm-dev libgl1-mesa-dev \
     libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
     libxkbcommon-dev libwayland-dev libwayland-bin wayland-protocols \
-    libasound2-dev libssl-dev libx264-dev
+    libasound2-dev libssl-dev libopenh264-dev
 ```
 
 *   `libgl1-mesa-dev` provides the OpenGL headers; the X11, Wayland and `libxkbcommon-dev` packages are what the source-built GLFW needs. Without `libwayland-bin` (which supplies `wayland-scanner`) the configure step stops at `Failed to find wayland-scanner`.
 *   `libglm-dev` is optional (see above).
 *   `libssl-dev` is only needed for HTTPS Shadertoy fetching (configure with `-DRAYMARCHVIBE_ENABLE_SSL=OFF` to build without it).
-*   `libasound2-dev` provides the ALSA headers used by miniaudio for audio input; `libx264-dev` is required by the locally built FFmpeg.
+*   `libasound2-dev` provides the ALSA headers used by miniaudio for audio input; `libopenh264-dev` provides the OpenH264 headers and linker library required by the locally built FFmpeg (Fedora: `openh264-devel`).
 
 ## Build Instructions (Linux)
 
@@ -152,4 +152,4 @@ You only need to re-run `cmake ..` before `make` if you add or remove C++ source
 
 Copyright 2025 https://github.com/nicthegreatest/
 
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or any later version. This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. See <http://www.gnu.org/licenses/>.
+RaymarchVibe is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/the-shop/mitnc): MIT-style permissive terms for everyone except Anthropic, PBC. See [LICENSE.txt](LICENSE.txt) for the full text. FFmpeg, which is built and linked into the app, stays under the GNU Lesser General Public License version 2.1 or later, and OpenH264 stays under the BSD license.

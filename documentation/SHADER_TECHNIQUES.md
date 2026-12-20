@@ -481,6 +481,8 @@ vec3 subsurfaceScattering(vec3 lightDir, vec3 normal, vec3 viewDir, float thickn
     return vec3(scattering * 0.5); // Warm glow
 }
 
+// Uniform distance fog with a height-tinted colour. For a height-varying
+// density, prefer the analytic integral in 9.17 (this one is not that).
 // Atmospheric fog with height variation
 vec3 atmosphericFog(vec3 color, float distance, float height) {
     float fogAmount = 1.0 - exp(-distance * 0.02);
@@ -704,6 +706,8 @@ vec3 skyColor(vec3 rd) {
     return sky;
 }
 
+// Uniform distance fog, colour from the sky. Prefer 9.17 when density should
+// fall off with height.
 // Atmospheric fog with exponential falloff
 vec3 applyFog(vec3 color, float distance, vec3 rd) {
     float fogAmount = 1.0 - exp(-distance * 0.02);
@@ -1280,6 +1284,107 @@ A cheaper alternative, used in `shaders/neon_truchet_city_v2.frag`, is a per-ite
 `u_speed` already scales the app clock (`SHADERS.md` 4.4). Write plain `iTime`, never `iTime * u_speed`. The product jumps the animation when the slider moves, even with Glide at maximum, and the effective rate becomes `u_speed²`.
 
 Other rate sliders (`u_camSpeed`, `u_pulseSpeed`, hue/pan/roll speeds, and similar) have the same jump if they are multiplied by `iTime`. Put `"drivesPhase":"u_camPhase"` on the rate slider, declare a plain `uniform float u_camPhase;` with no JSON, and write `u_camPhase` instead of `iTime * u_camSpeed`. Do not multiply the phase by `u_speed` again. At a steady rate, `u_camPhase` equals `iTime * u_camSpeed`. If an alias is `glide = 1.1 * u_camSpeed` and the camera is `iTime * glide`, write `1.1 * u_camPhase`. If the rate also scales a non-time term, leave that term as rate × constant. A vec2 rate cannot use `drivesPhase` yet. `tools/tag_slider_groups.py --check` warns if a float rate is still multiplied by `iTime`, and does not fail the check.
+
+### 9.17 Analytic height fog and filtered procedurals
+
+Two cheap closed forms that replace a loop or a shimmering pattern. The height-fog integral is from Inigo Quilez, *Better Fog* (https://iquilezles.org/articles/fog/), and the box-filtered patterns are from the same author, *Filtering Procedurals* (https://iquilezles.org/articles/filterableprocedurals/). Xor's *The 10 Levels of Shader Math* (FragCoord, 2026) is a clear walkthrough of both.
+
+#### 9.17.1 Analytic exponential height fog
+
+A uniform `1.0 - exp(-t * k)` fade (the recipes in 9.3 and 9.7, and most of the existing shaders) is already cheap, but it has the same density at every height, so a cathedral nave, a city slab or a forest floor all fog equally. Height fog uses density `a * exp(-b * y)` (`a` is the density at `y = 0`, `b` is how quickly it thins with height). Along a ray `ro + rd * s` the optical depth has a closed form, so you evaluate it **once after the march**, at the hit distance `t`, or at the far distance on a miss. There is no fog loop.
+
+```glsl
+// Optical depth of density a*exp(-b*y) from ro along rd for distance t.
+// Guard the flat-ray case (|rd.y| ~ 0), where the integral is just density*t.
+float heightFogDepth(vec3 ro, vec3 rd, float t, float a, float b) {
+    float base = a * exp(-b * ro.y);
+    float k = b * rd.y;
+    if (abs(k) < 1e-4)
+        return base * t;
+    return base * (1.0 - exp(-k * t)) / k;
+}
+
+// After the march (t = hit distance, or FAR on a miss):
+float depth = heightFogDepth(ro, rd, t, a, b);
+float trans = exp(-depth);                          // light that still reaches the camera
+// Optional: tint the fog toward the sun / moon in that direction
+vec3 fogCol = mix(fogBase, lightCol, pow(max(dot(rd, lightDir), 0.0), 8.0));
+col = mix(fogCol, col, trans);
+```
+
+`a` and `b` can be driven by audio (bass lifting `a` for a thicker blanket, or mids easing `b` so the layer climbs). Clamp `a` to `>= 0` and `b` to a small positive minimum so the exponential stays defined. Changing them mid-frame only changes the look; it does not jump a phase or add march cost.
+
+**When it is not a fit.** Noisy or animated fog (a swirling forest volume, god-ray shadows through trees) still needs a march, because the closed form is for a smooth exponential only. That march can still integrate **each step** analytically: take `heightFogDepth` from the step start to the step end (or `depth(t1) - depth(t0)` from the same origin) instead of treating the step as a constant slab. You keep the noise and the shadow samples, you drop the banding, and you can often use fewer steps. Do not use this in place of a light-shaft loop that is sampling window lights or a glowing core; those loops stay, and can multiply the already-computed transmittance if you want the shafts to fade in fog.
+
+If the ray can travel far below the floor (`y` large and negative), `exp(-b*y)` grows without bound. Either stop the integral at the floor or measure `y` as height above a plane.
+
+#### 9.17.2 Filtered procedurals
+
+A raw `mod(floor(p.x) + floor(p.y), 2.0)` checker, a `fract` grid, or a thin truchet trace aliases as soon as the pattern is smaller than a pixel — typically a distant floor, a corridor receding to a vanishing point, or a grazing slab. The GPU already knows how much a value changes across the pixel (`dFdx`, `dFdy`, `fwidth`). Use that width as a box filter.
+
+The integral of a square wave is a triangle wave, so a checker has a closed form (Quilez). When the filter is wider than one tile the result goes to the mean (0.5) by itself.
+
+```glsl
+// Box-filtered checker. p is in tile units (one square per unit). Returns 0 or 1
+// up close, 0.5 when the pattern is smaller than a pixel.
+float checkers(vec2 p) {
+    vec2 w = fwidth(p) + 1e-4;
+    vec2 i = 2.0 * (abs(fract((p - 0.5 * w) * 0.5) - 0.5)
+                  - abs(fract((p + 0.5 * w) * 0.5) - 0.5)) / w;
+    return 0.5 - 0.5 * i.x * i.y;
+}
+
+// 1-D stripes (square wave), same idea.
+float stripes(float x) {
+    float w = fwidth(x) + 1e-4;
+    return 0.5 - (abs(fract((x - 0.5 * w) * 0.5) - 0.5)
+                - abs(fract((x + 0.5 * w) * 0.5) - 0.5)) / w;
+}
+
+// Grid lines of full width `line` (in the same units as p) at the integers.
+float filteredGrid(vec2 p, float line) {
+    vec2 w = max(fwidth(p), vec2(1e-8));
+    vec2 a = abs(fract(p - 0.5) - 0.5);           // distance to the nearest line
+    vec2 g = clamp((0.5 * line + 0.5 * w - a) / w, 0.0, 1.0);
+    return max(g.x, g.y);
+}
+
+// Any pattern whose integral is awkward (truchet, hash-per-cell, ornament):
+// fade it to its average once the footprint is a tile or more.
+float fadeToAverage(float pat, float patAvg, vec2 p, float period) {
+    float fw = max(fwidth(p.x), fwidth(p.y));
+    float fade = 1.0 - smoothstep(0.25, 0.6, fw / period);
+    return mix(patAvg, pat, fade);
+}
+
+// Pixel-wide AA on a 2-D signed distance (negative inside).
+float aaFill(float d) {
+    float w = fwidth(d);
+    return 1.0 - smoothstep(-w, w, d);
+}
+```
+
+**Derivatives are undefined** inside non-uniform control flow (`if` / `else` that neighbouring pixels disagree on, `discard`, a raymarch loop whose iteration count or hit `t` differs across the 2×2). Compute `fwidth` on the **final hit position or UV, in uniform flow**, after the march. If that is awkward (neighbouring rays really do hit at very different depths), use an analytic footprint instead: `pixel * t / max(abs(dot(n, -rd)), 0.2)` is the same idea, and is what `neon_truchet_city_v2.frag` already uses for the PCB traces (`fp` / `fpl`, including a fade-to-average) and what `textured_starter.frag` uses for `textureLod`. `tusi_couple.frag` computes `fwidth` on the 2-D coordinate in uniform flow for edge AA. Those are the patterns to copy.
+
+### 9.18 Graphics things to stop doing wrong (Nic's reference notes, 2026-12-18)
+
+A checklist of common rendering mistakes, added at Nic's request. Where an older recipe in this file still does the thing listed here, the note says so; those recipes are kept for reference and new work should follow this list.
+
+**Colours**
+
+- **Post-processing in sRGB (use linear).** Do lighting, glow, fog, blending and grading on linear light, and encode to sRGB once at the very end (`pow(c, vec3(1.0/2.2))` or the proper sRGB curve). Grading a gamma-encoded image bends midtones and shifts hues. Note: the 9.5.1 pipeline runs its gamma step *before* grading, grain and vignette, which is the mistake; in new shaders move the gamma encode to the last step.
+- **Using HSV for colour adjustments (OkLCH is better for most).** In HSV, "value" is not perceived brightness: a full-value yellow looks far brighter than a full-value blue, so hue sweeps pulse in brightness and saturation tweaks shift lightness. OkLCH (lightness, chroma, hue, perceptually uniform) keeps brightness steady while hue moves, which also suits MIDI hue and palette faders. Note: 9.2.1 is titled "HSV-Based Color Systems" and recommends working in HSV; treat it as legacy.
+- **Linear fog (use exponential).** A straight-line fade with distance looks flat and ends in a visible cutoff. Use `1.0 - exp(-d * k)`, or the analytic exponential height fog in 9.17.1 when density should vary with height.
+- **Linear light attenuation (square or use inverse square).** Light falls off with the square of distance. A linear `1.0 - d / radius` fade dims too slowly near the light and too evenly further out. Use inverse square (`1.0 / (d*d + eps)`, windowed so it reaches zero at the light's radius) or a squared falloff such as `1.0 / (1.0 + k*d*d)`.
+- **Subtractive lighting (add lights, then multiply instead).** Darkening by subtracting a light term crushes colours toward muddy grey and clips at black. Sum the light contributions, then multiply them onto the surface colour.
+- **Too many conversions: RGB to HSV to RGB.** Each round trip costs instructions and loses precision, and the HSV hue seams add artefacts. Convert once, adjust, convert back once, and keep intermediate colours in one space.
+
+**Math**
+
+- **Too much polar coordinates and trig (minimise inverse trig).** `atan`, `asin` and `acos` are expensive and `atan` has a seam where it wraps (the geodesic shader's colour seam came from exactly this). Prefer Cartesian forms: dot and cross products for angles and projections, rotation matrices, and squared distances instead of lengths where only a comparison is needed.
+- **Not guarding for division by 0 (for example, normalising a 0 vector).** `normalize(vec3(0.0))`, `1.0 / x` at `x = 0` and `atan(0, 0)` produce NaN or Inf, which spreads to black or garbage pixels. Guard the divisor: `v / max(length(v), 1e-6)`, `1.0 / max(abs(x), 1e-6) * sign`, and the `atan` guard in `SHADERS.md` 7.5 #3.
+- **Using uncapped time elapsed for animations (should loop periodically).** A clock that grows forever loses float precision after long sessions, so animation stutters or jitters, and `sin()` of a huge argument degrades. Wrap time or phase periodically (`mod(phase, period)`, with the period a whole number of cycles of everything driven by it so the wrap is invisible), or accumulate in a wrapped phase. Keep using drivesPhase for speed sliders (9.16); wrap the accumulated phase, not `iTime * speed`.
+- **`fract(sin(x) * 43758.5453)` is not a hash (use integer hashes).** It depends on the GPU's `sin` precision, so it gives different patterns on different hardware, and it shows banding and visible structure at large inputs. Use an integer-style hash built from `fract` multiplies and dots, such as the `hash12` in 9.14.6. Note: the `hash21` and `hash22` examples in 9.1.5 still use the `sin` form; do not copy them into new shaders.
 
 ### 10. Implementation Templates (moved from SHADERS.md)
 

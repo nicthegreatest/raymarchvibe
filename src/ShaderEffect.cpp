@@ -763,6 +763,18 @@ void ShaderEffect::ApplyControlGlide() {
         std::array<float, 4>& displayed = found->second;
         const float minValue = control.isColor ? 0.0f : control.metadata.value("min", 0.0f);
         const float maxValue = control.isColor ? 1.0f : control.metadata.value("max", 1.0f);
+        if (control.isColor && count >= 3 && gliding) {
+            // A colour eases in OKLCH, along the shortest hue path, so a hue sweep passes through
+            // clean colours instead of a muddy grey. Alpha eases as a plain number.
+            const ColourRgb from = {displayed[0], displayed[1], displayed[2]};
+            const ColourRgb to = {values[0], values[1], values[2]};
+            const ColourRgb next = StepColourGlide(from, to, m_deltaTime, tau);
+            for (size_t index = 0; index < 3; ++index)
+                displayed[index] = next[index];
+            if (count == 4)
+                displayed[3] = StepGlide(displayed[3], values[3], m_deltaTime, tau, minValue, maxValue).displayed;
+            continue;
+        }
         for (int index = 0; index < count; ++index) {
             float& channel = displayed[static_cast<size_t>(index)];
             if (!gliding)
@@ -1439,16 +1451,45 @@ void ShaderEffect::SetPerformMidiUi(MidiLearnSession* session, std::string* stat
     s_midiStatus = status;
 }
 
+namespace {
+bool IsColourControl(const ShaderToyUniformControl& control) {
+    return control.isColor && (control.glslType == "vec3" || control.glslType == "vec4");
+}
+
+// The Set to max and Set to min button slots drive the harmony on a colour.
+std::string ButtonActionLabel(const ShaderToyUniformControl& control, MidiButtonAction action) {
+    if (IsColourControl(control)) {
+        if (action == MidiButtonAction::SetMax)
+            return "Harmony next";
+        if (action == MidiButtonAction::SetMin)
+            return "Harmony previous";
+    }
+    return MidiButtonActionName(action);
+}
+} // namespace
+
 std::string ShaderEffect::MidiLearnCaption(const ShaderToyUniformControl& control) const {
-    if (s_midiLearn != nullptr && s_midiLearn->Listening() && s_midiLearn->NodeId() == id && s_midiLearn->UniformName() == control.name)
+    if (s_midiLearn != nullptr && s_midiLearn->Listening() && s_midiLearn->NodeId() == id
+        && (s_midiLearn->UniformName() == control.name
+            || (IsColourControl(control) && s_midiLearn->UniformName().rfind(control.name + "#", 0) == 0)))
         return "...";
     return "M";
 }
 
 std::string ShaderEffect::MidiBadgeText(const ShaderToyUniformControl& control) const {
     const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
+    // Colour dials bound apart from hue: "br" brightness, "sat" saturation.
+    const auto dialMarks = [&](std::string badge) {
+        if (!IsColourControl(control))
+            return badge;
+        if (m_midi.Find(id, MidiColourDialUniform(control.name, MidiColourDial::Brightness)).has_value())
+            badge += std::string(badge.empty() ? "" : " ") + "br";
+        if (m_midi.Find(id, MidiColourDialUniform(control.name, MidiColourDial::Saturation)).has_value())
+            badge += std::string(badge.empty() ? "" : " ") + "sat";
+        return badge;
+    };
     if (!binding.has_value())
-        return {};
+        return dialMarks({});
     std::string badge;
     if (binding->hasCc) {
         badge = FormatCcBadge(binding->channel, binding->cc);
@@ -1478,13 +1519,15 @@ std::string ShaderEffect::MidiBadgeText(const ShaderToyUniformControl& control) 
     }
     if (!marks.empty())
         badge += std::string(badge.empty() ? "" : " ") + "+" + marks;
-    return badge;
+    return dialMarks(badge);
 }
 
 std::string ShaderEffect::ClearMidiBinding(const ShaderToyUniformControl& control, const std::string& label) {
     if (s_midiLearn != nullptr && s_midiLearn->Listening() && s_midiLearn->NodeId() == id && s_midiLearn->UniformName() == control.name)
         s_midiLearn->Cancel();
-    if (!m_midi.Clear(id, control.name))
+    // A colour's brightness and saturation binds go with it.
+    const bool dials = m_midi.ClearColourDials(id, control.name);
+    if (!m_midi.Clear(id, control.name) && !dials)
         return FormatMidiNoneStatus(label);
     return FormatMidiClearedStatus(label);
 }
@@ -1530,7 +1573,7 @@ void ShaderEffect::DrawMidiLearnButton(const ShaderToyUniformControl& control) {
             for (int index = 0; index < kMidiButtonActionCount; ++index) {
                 const MidiButtonBind& button = binding->buttons[static_cast<size_t>(index)];
                 if (button.has)
-                    tip += std::string("\n") + MidiButtonActionName(static_cast<MidiButtonAction>(index)) + ": " + FormatNoteBadge(button.channel, button.note);
+                    tip += std::string("\n") + ButtonActionLabel(control, static_cast<MidiButtonAction>(index)) + ": " + FormatNoteBadge(button.channel, button.note);
             }
         }
         ImGui::SetTooltip("%s", tip.c_str());
@@ -1541,7 +1584,10 @@ SliderControlMarks ShaderEffect::MarksFor(const ShaderToyUniformControl& control
     SliderControlMarks marks;
     marks.locked = m_sliderLocks.IsLocked(id, control.name);
     marks.keyBound = m_keybinds.Find(id, control.name).has_value();
-    marks.midiBound = m_midi.Find(id, control.name).has_value();
+    marks.midiBound = m_midi.Find(id, control.name).has_value()
+        || (IsColourControl(control)
+            && (m_midi.Find(id, MidiColourDialUniform(control.name, MidiColourDial::Brightness)).has_value()
+                || m_midi.Find(id, MidiColourDialUniform(control.name, MidiColourDial::Saturation)).has_value()));
     return marks;
 }
 
@@ -1558,9 +1604,30 @@ void ShaderEffect::DrawSliderContextMenu(ShaderToyUniformControl& control) {
         if (s_bindSession != nullptr && s_bindStatus != nullptr)
             *s_bindStatus = s_bindSession->Begin(id, control.name, label);
     }
-    if (ImGui::MenuItem("MIDI bind...")) {
+    const bool colourControl = IsColourControl(control);
+    if (ImGui::MenuItem(colourControl ? "MIDI bind hue (strip)..." : "MIDI bind...")) {
         if (s_midiLearn != nullptr && s_midiStatus != nullptr)
             *s_midiStatus = s_midiLearn->Begin(id, control.name, label, control.glslType == "bool");
+    }
+    if (ImGui::IsItemHovered() && colourControl)
+        ImGui::SetTooltip("Move a strip's knob or fader. A knob becomes hue and the strip's fader brightness, and M, S, R and the select button follow (harmony next and previous, reset, lock). Turn this off in View > MIDI > Auto-bind strip buttons.");
+    if (colourControl && ImGui::BeginMenu("MIDI bind dial")) {
+        const MidiColourDial dials[] = {MidiColourDial::Brightness, MidiColourDial::Saturation};
+        for (MidiColourDial dial : dials) {
+            const std::string dialName = MidiColourDialUniform(control.name, dial);
+            const bool dialBound = m_midi.Find(id, dialName).has_value();
+            std::string caption = std::string(dial == MidiColourDial::Brightness ? "Brightness" : "Saturation") + (dialBound ? " (bound)" : "") + "...";
+            if (ImGui::MenuItem((caption + "###dial" + dialName).c_str())) {
+                if (s_midiLearn != nullptr && s_midiStatus != nullptr)
+                    *s_midiStatus = s_midiLearn->Begin(id, dialName, label + " " + MidiColourDialName(dial), false);
+            }
+            if (dialBound && ImGui::MenuItem(("Clear " + std::string(MidiColourDialName(dial)) + "###clear" + dialName).c_str())) {
+                m_midi.Clear(id, dialName);
+                if (s_midiStatus != nullptr)
+                    *s_midiStatus = label + ": " + MidiColourDialName(dial) + " bind cleared";
+            }
+        }
+        ImGui::EndMenu();
     }
     const std::optional<MidiBinding> midiBinding = m_midi.Find(id, control.name);
     if (midiBinding.has_value() && midiBinding->hasCc) {
@@ -1585,7 +1652,7 @@ void ShaderEffect::DrawSliderContextMenu(ShaderToyUniformControl& control) {
         for (int index = 0; index < kMidiButtonActionCount; ++index) {
             const MidiButtonAction action = static_cast<MidiButtonAction>(index);
             const MidiButtonBind bound = midiBinding.has_value() ? midiBinding->buttons[static_cast<size_t>(index)] : MidiButtonBind{};
-            std::string caption = MidiButtonActionName(action);
+            std::string caption = ButtonActionLabel(control, action);
             if (bound.has)
                 caption += "   " + FormatNoteBadge(bound.channel, bound.note);
             if (ImGui::MenuItem((caption + "###btn" + std::to_string(index)).c_str())) {
@@ -1603,17 +1670,17 @@ void ShaderEffect::DrawSliderContextMenu(ShaderToyUniformControl& control) {
                 if (!midiBinding->buttons[static_cast<size_t>(index)].has)
                     continue;
                 const MidiButtonAction action = static_cast<MidiButtonAction>(index);
-                if (ImGui::MenuItem(MidiButtonActionName(action))) {
+                if (ImGui::MenuItem(ButtonActionLabel(control, action).c_str())) {
                     m_midi.ClearButton(id, control.name, action);
                     if (s_midiStatus != nullptr)
-                        *s_midiStatus = label + ": " + MidiButtonActionName(action) + " button cleared";
+                        *s_midiStatus = label + ": " + ButtonActionLabel(control, action) + " button cleared";
                 }
             }
             ImGui::EndMenu();
         }
         ImGui::EndMenu();
     }
-    if (midiBinding.has_value()) {
+    if (midiBinding.has_value() || (colourControl && m_midi.Find(id, MidiColourDialUniform(control.name, MidiColourDial::Brightness)).has_value())) {
         if (ImGui::MenuItem("Clear MIDI bind")) {
             if (s_midiStatus != nullptr)
                 *s_midiStatus = ClearMidiBinding(control, label);
@@ -1685,11 +1752,21 @@ void ShaderEffect::SyncKeybindsToControls() {
     dropMissing(m_vecGlide);
 }
 
-void ShaderEffect::SyncMidiBindingsToControls() {
+std::vector<std::string> ShaderEffect::MidiBindNames() const {
     std::vector<std::string> names;
     names.reserve(m_shadertoyUniformControls.size());
-    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls)
+    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls) {
         names.push_back(control.name);
+        if (IsColourControl(control)) {
+            names.push_back(MidiColourDialUniform(control.name, MidiColourDial::Brightness));
+            names.push_back(MidiColourDialUniform(control.name, MidiColourDial::Saturation));
+        }
+    }
+    return names;
+}
+
+void ShaderEffect::SyncMidiBindingsToControls() {
+    const std::vector<std::string> names = MidiBindNames();
     if (!m_pendingMidi.is_null()) {
         LoadMidiBindingsFromJson(m_midi, id, m_pendingMidi, names);
         m_pendingMidi = nullptr;
@@ -1798,6 +1875,30 @@ void ShaderEffect::ApplyMidiEvent(const MidiEvent& event, std::string& status) {
             return;
         }
     }
+    // A colour's brightness and saturation binds are kept apart from its hue bind.
+    if (cc || bend) {
+        for (ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+            if (!IsColourControl(control))
+                continue;
+            for (MidiColourDial dial : {MidiColourDial::Brightness, MidiColourDial::Saturation}) {
+                const std::string dialName = MidiColourDialUniform(control.name, dial);
+                const std::optional<MidiBinding> dialBinding = m_midi.Find(id, dialName);
+                if (!dialBinding.has_value())
+                    continue;
+                if (cc && !(dialBinding->hasCc && dialBinding->channel == event.channel && dialBinding->cc == event.number))
+                    continue;
+                if (bend && !(dialBinding->hasBend && dialBinding->bendChannel == event.channel))
+                    continue;
+                const bool relative = cc && MidiEncoderIsRelative(dialBinding->encoder);
+                const int steps = relative ? DecodeRelativeSteps(dialBinding->encoder, event.value) : 0;
+                if (relative && steps == 0)
+                    return;
+                const std::string badge = bend ? FormatBendBadge(event.channel) : FormatCcBadge(event.channel, event.number);
+                ApplyColourDial(control, dial, relative, steps, bend ? BendToNorm(event.value) : CcToNorm(event.value), badge, status);
+                return;
+            }
+        }
+    }
     for (ShaderToyUniformControl& control : m_shadertoyUniformControls) {
         const std::optional<MidiBinding> binding = m_midi.Find(id, control.name);
         if (!binding.has_value())
@@ -1872,6 +1973,11 @@ void ShaderEffect::ApplyMidiEvent(const MidiEvent& event, std::string& status) {
                 status = label + "  " + std::to_string(control.iValue) + "  MIDI " + badge;
             return;
         }
+        if (IsColourControl(control)) {
+            // A colour's own bind is its hue. A relative knob wraps round the wheel, an absolute one maps to it.
+            ApplyColourDial(control, MidiColourDial::Hue, relative, steps, norm, badge, status);
+            return;
+        }
         if (control.glslType == "vec2" || control.glslType == "vec3" || control.glslType == "vec4") {
             const bool color = control.isColor;
             const float minValue = color ? 0.0f : control.metadata.value("min", 0.0f);
@@ -1923,6 +2029,11 @@ void ShaderEffect::RunMidiButton(ShaderToyUniformControl& control, MidiButtonAct
         status = label + "  reset  MIDI " + badge;
         return;
     }
+    if (IsColourControl(control)) {
+        // On a colour the max and min buttons step the palette's harmony instead.
+        StepHarmonyByMidi(control, action == MidiButtonAction::SetMax ? 1 : -1, badge, status);
+        return;
+    }
     // Max and min write the target, so Glide still applies, and a locked slider stays put.
     const bool locked = m_sliderLocks.IsLocked(id, control.name);
     const float t = action == MidiButtonAction::SetMax ? 1.0f : 0.0f;
@@ -1946,6 +2057,81 @@ void ShaderEffect::RunMidiButton(ShaderToyUniformControl& control, MidiButtonAct
         return;
     }
     status = label + "  " + word + (locked ? " (locked)" : "") + "  MIDI " + badge;
+}
+
+void ShaderEffect::ApplyColourDial(ShaderToyUniformControl& control, MidiColourDial dial, bool relative, int steps, float norm,
+    const std::string& badge, std::string& status) {
+    if (m_sliderLocks.IsLocked(id, control.name))
+        return;
+    const int count = control.glslType == "vec4" ? 4 : 3;
+    float* live = count == 4 ? control.v4Value : control.v3Value;
+    ColourDialState& state = m_colourDials[control.name];
+    // Anything else may have changed the colour since the last dial move (the picker, Reset, sync).
+    SyncColourDial(state, ColourRgb{live[0], live[1], live[2]});
+    const float sensitivity = MidiSensitivity();
+    ColourRgb rgb;
+    std::string what;
+    if (dial == MidiColourDial::Hue) {
+        // One click is a hundredth of the wheel at sensitivity 1, wrapping past 360.
+        rgb = relative ? ColourDialAddHue(state, MidiRelativeDelta(steps, 0.0f, 360.0f, sensitivity)) : ColourDialSetHueNorm(state, norm);
+        what = "hue " + std::to_string(static_cast<int>(std::lround(state.hue))) + "\xC2\xB0";
+    } else if (dial == MidiColourDial::Brightness) {
+        rgb = relative ? ColourDialAddBrightness(state, MidiRelativeDelta(steps, 0.0f, 1.0f, sensitivity)) : ColourDialSetBrightness(state, norm);
+        what = "brightness " + FormatRampNumber(state.brightness);
+    } else {
+        rgb = relative ? ColourDialAddSaturation(state, MidiRelativeDelta(steps, 0.0f, 1.0f, sensitivity)) : ColourDialSetSaturation(state, norm);
+        what = "saturation " + FormatRampNumber(state.saturation);
+    }
+    const float next[4] = {rgb[0], rgb[1], rgb[2], count == 4 ? live[3] : 0.0f};
+    // The target moves, so Glide eases the picture. Palettes and sync regenerate from the base as they do now.
+    if (SetTargetComponents(live, next, count, false) && control.isPalette && control.paletteMode == 1)
+        RebuildPaletteFromBase(control);
+    status = control.metadata.value("label", control.name) + "  " + what + "  MIDI " + badge;
+}
+
+void ShaderEffect::StepHarmonyByMidi(ShaderToyUniformControl& control, int direction, const std::string& badge, std::string& status) {
+    const std::string label = control.metadata.value("label", control.name);
+    if (!control.isPalette) {
+        status = label + " has no harmony (not a palette colour)";
+        return;
+    }
+    if (m_sliderLocks.IsLocked(id, control.name)) {
+        status = label + "  harmony (locked)  MIDI " + badge;
+        return;
+    }
+    const int count = static_cast<int>(ColorPaletteGenerator::HarmonyType::Square) + 1;
+    control.selectedHarmonyType = CycleIndex(ClampedHarmony(control.selectedHarmonyType), direction, count);
+    if (control.paletteMode == 1)
+        RebuildPaletteFromBase(control);
+    else
+        ++control.paletteRevision;
+    status = label + "  harmony " + ColorPaletteGenerator::HarmonyTypeToString(
+        static_cast<ColorPaletteGenerator::HarmonyType>(control.selectedHarmonyType)) + "  MIDI " + badge;
+}
+
+std::string ShaderEffect::AutoBindMidiStrip(const std::string& uniformName, const std::string& displayName, bool enabled,
+    const std::function<bool(int channel, int note)>& noteUsedElsewhere,
+    const std::function<bool(int channel, int cc)>& ccUsedElsewhere) {
+    // A brightness or saturation learned by hand is not a strip bind.
+    std::string base;
+    MidiColourDial dial = MidiColourDial::Hue;
+    if (MidiSplitColourDialUniform(uniformName, base, dial))
+        return {};
+    const ShaderToyUniformControl* found = nullptr;
+    for (const ShaderToyUniformControl& control : m_shadertoyUniformControls) {
+        if (control.name == uniformName)
+            found = &control;
+    }
+    if (found == nullptr)
+        return {};
+    if (!enabled) {
+        m_midi.ClearAutoButtons(id, uniformName);
+        m_midi.ClearAutoDials(id, uniformName);
+        return {};
+    }
+    if (IsColourControl(*found))
+        return FormatMidiColourStripStatus(m_midi.AutoBindColourStrip(id, uniformName, displayName, found->isPalette, noteUsedElsewhere, ccUsedElsewhere));
+    return FormatMidiStripStatus(m_midi.AutoBindStrip(id, uniformName, displayName, noteUsedElsewhere));
 }
 
 void ShaderEffect::CollectMidiLeds(std::map<MidiLedKey, int>& wanted, std::vector<MidiLedKey>& flashOnPress, int knobLedCandidate) const {

@@ -331,6 +331,12 @@ bool VideoRecorder::start_recording(const std::string& filename, int width, int 
                    std::to_string(height) + " (is the window minimized?).");
         return false;
     }
+    // OpenH264 will not encode a picture smaller than 16x16.
+    if (width < 16 || height < 16) {
+        fail_start("Cannot start recording: the picture is " + std::to_string(width) + "x" +
+                   std::to_string(height) + ", and recording needs at least 16x16.");
+        return false;
+    }
     if (fps <= 0) {
         fail_start("Cannot start recording: invalid frame rate.");
         return false;
@@ -620,31 +626,34 @@ bool VideoRecorder::setup_encoder(const std::string& filename, const std::string
     video_codec_ctx->framerate = {frame_rate, 1};
     video_codec_ctx->pix_fmt = AV_PIX_FMT_YUV420P;
 
-    const char* preset = "medium";
-    const char* crf = "18";
+    // OpenH264 has no presets or CRF. Quality is a target bitrate, anchored at
+    // 1920x1080 30 fps and scaled by pixel count and frame rate. Simple pictures
+    // can come out under the target; busy ones sit near it.
+    double mbps_1080p30 = 16.0;
     switch (m_videoQuality) {
         case VideoQuality::Low:
-            preset = "veryfast";
-            crf = "28";
+            mbps_1080p30 = 4.0;
             break;
         case VideoQuality::Medium:
-            preset = "medium";
-            crf = "23";
+            mbps_1080p30 = 8.0;
             break;
         case VideoQuality::High:
-            // Same CRF target as before. veryfast spends less time deciding how to
-            // compress, so the file is larger and the render thread waits less often.
-            preset = "veryfast";
-            crf = "18";
+            mbps_1080p30 = 16.0;
             break;
         case VideoQuality::Ultra:
-            preset = "veryslow";
-            crf = "14";
+            mbps_1080p30 = 30.0;
             break;
     }
-    av_opt_set(video_codec_ctx->priv_data, "preset", preset, 0);
-    av_opt_set(video_codec_ctx->priv_data, "crf", crf, 0);
-    // Leave one core for the render thread. x264 treats 0 as "every core".
+    const double reference = 1920.0 * 1080.0 * 30.0;
+    const double scale = static_cast<double>(frame_width) * static_cast<double>(frame_height) *
+                         static_cast<double>(frame_rate) / reference;
+    double bits = mbps_1080p30 * 1000000.0 * scale;
+    if (bits < 200000.0)
+        bits = 200000.0;
+    video_codec_ctx->bit_rate = static_cast<int64_t>(bits + 0.5);
+    // The wrapper defaults to OpenH264's quality mode, which does not follow bit_rate.
+    av_opt_set(video_codec_ctx->priv_data, "rc_mode", "bitrate", 0);
+    // Leave one core for the render thread. OpenH264 uses this as its thread count.
     unsigned cores = std::thread::hardware_concurrency();
     if (cores == 0)
         cores = 2;
@@ -1059,7 +1068,7 @@ void VideoRecorder::encoding_thread_main() {
         }
         if (m_terminal.load(std::memory_order_acquire))
             break;
-        // Drain audio before the x264 batch. A full second of pictures can take longer
+        // Drain audio before the video batch. A full second of pictures can take longer
         // than the ring holds, and a dropped block is written back as silence.
         if (!encode_available_audio(false))
             break;

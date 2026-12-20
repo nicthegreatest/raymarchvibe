@@ -286,29 +286,25 @@ static PlaylistMidiBind* MidiActionBindFor(PlaylistMidiListen slot) {
     return nullptr;
 }
 
-// After a slider's value bind: bind the strip's buttons too when the control is on an MCU-style
-// strip and the setting is on. A note an app action (Play, Next, ...) uses is never taken.
-// Returns the status line, which is `baseStatus` when there is no strip.
+// After a slider's value bind: bind the rest of the strip too when the control is on an MCU-style
+// strip and the setting is on. A number slider gets its four buttons. A colour gets hue on the knob,
+// brightness on the fader, harmony next and previous, reset and lock. A note or CC an app action
+// (Play, Next, ...) uses is never taken. Returns the status line, which is `baseStatus` when there is no strip.
 static std::string AutoBindStripFor(ShaderEffect& effect, const std::string& uniform, const std::string& display,
     const std::string& baseStatus) {
-    MidiBindingTable& table = effect.MidiBinds();
-    if (!AutoBindStripButtons()) {
-        table.ClearAutoButtons(effect.id, uniform);
-        return baseStatus;
-    }
-    const auto usedByApp = [](int channel, int note) {
+    const auto appBindUses = [](int channel, int number, bool note) {
         for (PlaylistMidiListen slot : {PlaylistMidiListen::Next, PlaylistMidiListen::Prev, PlaylistMidiListen::Play,
                  PlaylistMidiListen::Pause, PlaylistMidiListen::Record}) {
             const PlaylistMidiBind& bind = *MidiActionBindFor(slot);
-            if (bind.bound && bind.note && bind.channel == channel && bind.number == note)
+            if (bind.bound && bind.note == note && bind.channel == channel && bind.number == number)
                 return true;
         }
         return false;
     };
-    const MidiStripButtons result = table.AutoBindStrip(effect.id, uniform, display, usedByApp);
-    if (result.strip < 0)
-        return baseStatus;
-    return FormatMidiStripStatus(result);
+    const std::string status = effect.AutoBindMidiStrip(uniform, display, AutoBindStripButtons(),
+        [&](int channel, int note) { return appBindUses(channel, note, true); },
+        [&](int channel, int cc) { return appBindUses(channel, cc, false); });
+    return status.empty() ? baseStatus : status;
 }
 
 static const char* MidiActionName(PlaylistMidiListen slot) {

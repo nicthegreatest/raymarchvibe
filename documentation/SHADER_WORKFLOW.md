@@ -87,6 +87,8 @@ Look at it at default settings, then sweep Preview Pulse 0 → 1 and every slide
 - [ ] Camera never clips into geometry, including at slider extremes and Preview Pulse = 1
 - [ ] Motion is organic (no obvious loops, no jitter); Camera Speed behaves; `u_speed` not used as a camera or local rate (it is only for a global clock, and then the shader writes plain `iTime`, never `iTime * u_speed`; `SHADERS.md` 4.4)
 - [ ] Rate sliders such as camera, pulse, hue or pan speed use a `drivesPhase` uniform, not `iTime * rate` (`SHADERS.md` 4.4)
+- [ ] If the shader has fog, it uses analytic height fog after the march (`SHADER_TECHNIQUES.md` 9.17), not a per-step fog loop, unless the volume is noisy or shadowed — in that case integrate each step analytically
+- [ ] Tiled or striped patterns (checkers, grids, floors, truchet) are filtered with `fwidth` or a ray footprint so they do not shimmer at a distance or at grazing angles (`SHADER_TECHNIQUES.md` 9.17)
 - [ ] Preview Pulse moves each hooked element in a way that would look good on a beat
 - [ ] Every element that should react has a hook with a clear `AUDIO_HOOK:` marker and range
 - [ ] FPS within budget at default Quality (SHADERS.md 11.2); Quality slider trades speed for detail

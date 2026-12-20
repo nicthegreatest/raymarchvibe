@@ -151,6 +151,48 @@ FetchContent_MakeAvailable(miniaudio) # This makes miniaudio_SOURCE_DIR availabl
 # FFmpeg
 
 
+# OpenH264 (BSD) replaces x264 (GPL) as the H.264 encoder.
+# FFmpeg finds OpenH264 through pkg-config. A fresh checkout needs the OpenH264
+# development package (headers in wels/, and the libopenh264.so linker name):
+# Fedora openh264-devel, Debian/Ubuntu libopenh264-dev.
+# This machine has the runtime library but not that package, so a local copy of
+# the devel files can sit in <build>/openh264-dev (include/wels, lib64, pkgconfig).
+find_path(OPENH264_INCLUDE_DIR NAMES wels/codec_api.h)
+find_library(OPENH264_LIBRARY NAMES openh264)
+set(OPENH264_PKG_CONFIG_PATH "$ENV{PKG_CONFIG_PATH}")
+set(OPENH264_LINK_DIR "")
+if(NOT OPENH264_INCLUDE_DIR OR NOT OPENH264_LIBRARY)
+  # The test build uses its own build directory, so also look in <source>/build.
+  set(_oh264_local "")
+  foreach(_oh264_candidate "${CMAKE_CURRENT_BINARY_DIR}/openh264-dev" "${CMAKE_CURRENT_SOURCE_DIR}/build/openh264-dev")
+    if(EXISTS "${_oh264_candidate}/include/wels/codec_api.h")
+      set(_oh264_local "${_oh264_candidate}")
+      break()
+    endif()
+  endforeach()
+  if(_oh264_local)
+    if(NOT OPENH264_INCLUDE_DIR)
+      set(OPENH264_INCLUDE_DIR "${_oh264_local}/include")
+    endif()
+    foreach(_oh264_pc "${_oh264_local}/lib64/pkgconfig" "${_oh264_local}/lib/pkgconfig")
+      if(EXISTS "${_oh264_pc}/openh264.pc")
+        set(OPENH264_PKG_CONFIG_PATH "${_oh264_pc}")
+        break()
+      endif()
+    endforeach()
+    foreach(_oh264_lib "${_oh264_local}/lib64/libopenh264.so" "${_oh264_local}/lib/libopenh264.so")
+      if(NOT OPENH264_LIBRARY AND EXISTS "${_oh264_lib}")
+        set(OPENH264_LIBRARY "${_oh264_lib}")
+        get_filename_component(OPENH264_LINK_DIR "${_oh264_lib}" DIRECTORY)
+      endif()
+    endforeach()
+  endif()
+endif()
+if(NOT OPENH264_INCLUDE_DIR OR NOT OPENH264_LIBRARY)
+  message(FATAL_ERROR "OpenH264 development files not found. Install the OpenH264 headers and linker library (Fedora: openh264-devel, Debian/Ubuntu: libopenh264-dev), or put a local copy in ${CMAKE_CURRENT_BINARY_DIR}/openh264-dev.")
+endif()
+message(STATUS "OpenH264: headers ${OPENH264_INCLUDE_DIR}, library ${OPENH264_LIBRARY}")
+
 set(FFMPEG_INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg)
 
 
@@ -172,7 +214,7 @@ ExternalProject_Add(
     UPDATE_COMMAND ""
 
 
-    CONFIGURE_COMMAND <SOURCE_DIR>/configure 
+    CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env "PKG_CONFIG_PATH=${OPENH264_PKG_CONFIG_PATH}" <SOURCE_DIR>/configure 
 
 
         --prefix=${FFMPEG_INSTALL_DIR} 
@@ -193,16 +235,10 @@ ExternalProject_Add(
         --disable-everything 
 
 
-        --enable-encoder=libx264
+        --enable-encoder=libopenh264
 
 
-        --enable-libx264
-
-
-        --enable-gpl
-
-
-        --enable-nonfree
+        --enable-libopenh264
 
 
         --enable-encoder=mpeg4 
@@ -310,7 +346,7 @@ set(FFMPEG_LIBS
     ${FFMPEG_INSTALL_DIR}/lib/libavutil.a
 
 
-    x264
+    ${OPENH264_LIBRARY}
 
 
     z
@@ -359,6 +395,7 @@ add_executable(RaymarchVibe
   src/SliderGroups.cpp
   src/SliderKeybinds.cpp
   src/SliderGlide.cpp
+  src/ColourDial.cpp
   src/MidiMap.cpp
   src/Playlist.cpp
   src/TimelineModel.cpp
@@ -520,6 +557,7 @@ add_executable(RaymarchVibeTests
   tests/test_slider_keybinds.cpp
   tests/test_slider_glide.cpp
   tests/test_midi_map.cpp
+  tests/test_colour_dial.cpp
   tests/test_playlist.cpp
   tests/test_textures.cpp
   tests/output_node_ui_stub.cpp
@@ -530,6 +568,7 @@ add_executable(RaymarchVibeTests
   src/SliderGroups.cpp
   src/SliderKeybinds.cpp
   src/SliderGlide.cpp
+  src/ColourDial.cpp
   src/MidiMap.cpp
   src/Playlist.cpp
   src/TimelineModel.cpp
@@ -615,7 +654,7 @@ if(EXISTS "${RAYMARCHVIBE_PREBUILT_AVFORMAT}")
     ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libswscale.a
     ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libswresample.a
     ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg/lib/libavutil.a
-    x264
+    ${OPENH264_LIBRARY}
     z
   )
 endif()

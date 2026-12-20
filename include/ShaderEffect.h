@@ -10,9 +10,11 @@
 #include "SliderKeybinds.h"
 #include "PerformSliderControls.h"
 #include "ColorPaletteGenerator.h"
+#include "ColourDial.h"
 #include "TextureSpec.h"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -109,6 +111,13 @@ public:
     // Writes the target through SetTarget. A locked slider is left alone.
     // A text field does not block this. Notes drive checkboxes only.
     void ApplyMidiEvent(const MidiEvent& event, std::string& status);
+    // After a value bind from a strip's knob or fader: binds the strip's other controls to this uniform.
+    // A number slider gets its four buttons. A colour gets hue on the knob, brightness on the fader, and
+    // harmony next and previous (palettes), reset and lock on the buttons. `enabled` false only drops what
+    // an earlier auto-bind made. Returns the status line, or empty when the bind is not on a strip.
+    std::string AutoBindMidiStrip(const std::string& uniformName, const std::string& displayName, bool enabled,
+        const std::function<bool(int channel, int note)>& noteUsedElsewhere,
+        const std::function<bool(int channel, int cc)>& ccUsedElsewhere);
     // LED state for this node's MIDI binds. `wanted` is keyed by LED and holds the value to show
     // (a lit note is 127, a lit knob ring is kMidiKnobLedLit). A lock button is lit while its
     // slider is locked. `flashOnPress` collects the buttons that blink when pressed.
@@ -153,6 +162,12 @@ private:
     std::string MidiBadgeText(const ShaderToyUniformControl& control) const;
     std::string ClearMidiBinding(const ShaderToyUniformControl& control, const std::string& label);
     void RunMidiButton(ShaderToyUniformControl& control, MidiButtonAction action, std::string& status);
+    // Moves a colour's hue, brightness or saturation. Writes the RGB target, so Glide and palettes follow.
+    void ApplyColourDial(ShaderToyUniformControl& control, MidiColourDial dial, bool relative, int steps, float norm,
+        const std::string& badge, std::string& status);
+    void StepHarmonyByMidi(ShaderToyUniformControl& control, int direction, const std::string& badge, std::string& status);
+    // Control names plus the brightness and saturation bind names of each colour control.
+    std::vector<std::string> MidiBindNames() const;
     void SyncKeybindsToControls();
     void SyncMidiBindingsToControls();
     void RebuildPaletteFromBase(ShaderToyUniformControl& control);
@@ -287,6 +302,8 @@ private:
     // Internal float while an int target glides. Not saved.
     std::map<std::string, IntGlideDisplayed> m_intGlide;
     std::map<std::string, std::array<float, 4>> m_vecGlide;
+    // Hue, saturation and brightness behind each colour's RGB, so a dial keeps its hue through black and white.
+    std::map<std::string, ColourDialState> m_colourDials;
     std::map<std::string, float> m_intRampAccum;
     // Last wheel component. Missing means the keyboard ramps the first component. -1 means every component.
     std::map<std::string, int> m_vecRampComponent;
